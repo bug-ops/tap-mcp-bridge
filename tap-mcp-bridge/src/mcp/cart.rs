@@ -10,7 +10,10 @@ use crate::{
     error::Result,
     mcp::{
         context::ConsumerContext,
-        http::{HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request},
+        http::{
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted,
+        },
         models::CartState,
     },
     tap::{InteractionType, TapSigner},
@@ -125,9 +128,7 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
     })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }
@@ -196,9 +197,7 @@ pub async fn update_cart_item(
     })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }
@@ -233,9 +232,7 @@ pub async fn remove_from_cart(
     })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }

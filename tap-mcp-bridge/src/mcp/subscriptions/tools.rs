@@ -15,7 +15,10 @@ use crate::{
     error::Result,
     mcp::{
         context::ConsumerContext,
-        http::{HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request},
+        http::{
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted,
+        },
         models::{Address, CurrencyCode},
     },
     tap::{InteractionType, TapSigner},
@@ -429,9 +432,7 @@ pub async fn create_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -520,9 +521,7 @@ pub async fn update_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -574,9 +573,7 @@ pub async fn cancel_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -623,9 +620,7 @@ pub async fn pause_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -669,9 +664,7 @@ pub async fn resume_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -720,9 +713,7 @@ pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Resu
     })
     .await?;
 
-    let usage_record: UsageRecord = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse usage record: {e}"))
-    })?;
+    let usage_record: UsageRecord = parse_accepted(&response)?;
 
     Ok(usage_record)
 }
@@ -808,9 +799,7 @@ pub async fn update_payment_method(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_accepted(&response)?;
 
     Ok(subscription)
 }
@@ -859,9 +848,7 @@ pub async fn preview_proration(
     })
     .await?;
 
-    let proration_preview: ProrationPreview = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse proration preview: {e}"))
-    })?;
+    let proration_preview: ProrationPreview = parse_accepted(&response)?;
 
     Ok(proration_preview)
 }

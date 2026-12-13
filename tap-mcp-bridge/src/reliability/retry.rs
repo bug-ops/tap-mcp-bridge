@@ -270,7 +270,7 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         | BridgeError::PlanNotFound(_) => false,
         // A client error will not change on retry, a server error may
         BridgeError::MerchantStatus { status, .. } => status.is_server_error(),
-        BridgeError::ResponseTooLarge { .. } => false,
+        BridgeError::ResponseTooLarge { .. } | BridgeError::AcceptedResponseUnreadable => false,
     }
 }
 

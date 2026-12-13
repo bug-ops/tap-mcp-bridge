@@ -11,7 +11,7 @@ use std::{
 
 use lru::LruCache;
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use tracing::instrument;
 use url::Url;
 
@@ -183,6 +183,14 @@ pub(crate) struct TapRequest<'a> {
     pub(crate) auth: Option<MerchantAuth<'a>>,
 }
 
+/// What to do with the body of a successful response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuccessBody {
+    Read,
+    /// Left unread, so that its size or a broken transfer cannot fail an accepted request.
+    Discard,
+}
+
 /// Signs `request`, sends it and returns the response body.
 ///
 /// # Errors
@@ -202,6 +210,38 @@ pub(crate) async fn execute_tap_request(
     signer: &TapSigner,
     request: TapRequest<'_>,
 ) -> Result<Vec<u8>> {
+    execute(signer, request, SuccessBody::Read).await
+}
+
+/// Like [`execute_tap_request`] for callers that need no response body.
+///
+/// Any success status is a success, however large or truncated the body is: an error here could
+/// make a caller repeat a checkout the merchant already accepted.
+///
+/// # Errors
+///
+/// As [`execute_tap_request`], apart from reading a successful response.
+#[instrument(
+    skip(signer, request),
+    fields(
+        merchant_url = request.merchant_url,
+        consumer_id = request.consumer_id,
+        method = request.method.as_str(),
+        path = request.path
+    )
+)]
+pub(crate) async fn execute_tap_request_discarding_body(
+    signer: &TapSigner,
+    request: TapRequest<'_>,
+) -> Result<()> {
+    execute(signer, request, SuccessBody::Discard).await.map(drop)
+}
+
+async fn execute(
+    signer: &TapSigner,
+    request: TapRequest<'_>,
+    success: SuccessBody,
+) -> Result<Vec<u8>> {
     crate::mcp::tools::validate_consumer_id(request.consumer_id)?;
     reject_path_traversal(request.path)?;
 
@@ -211,9 +251,9 @@ pub(crate) async fn execute_tap_request(
     // Only a read is safe to repeat: every other request may change merchant state.
     if matches!((request.method, &request.payload), (HttpMethod::Get, TapPayload::Acro(_))) {
         let policy = RetryPolicy::default();
-        send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), &policy).await
+        send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success, &policy).await
     } else {
-        send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref()).await
+        send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success).await
     }
 }
 
@@ -224,6 +264,7 @@ async fn send_with_retry(
     url: &Url,
     request: &TapRequest<'_>,
     auth: Option<&AuthHeader>,
+    success: SuccessBody,
     policy: &RetryPolicy,
 ) -> Result<Vec<u8>> {
     let breaker = breaker_for(url);
@@ -231,7 +272,7 @@ async fn send_with_retry(
         // Only transient failures count against the breaker: a rejection shows the merchant is up.
         let outcome = breaker
             .call(|| async {
-                match send_attempt(client, signer, url, request, auth).await {
+                match send_attempt(client, signer, url, request, auth, success).await {
                     Err(error) if is_retryable(&error) => Err(error),
                     answered => Ok(answered),
                 }
@@ -261,6 +302,7 @@ async fn send_attempt(
     url: &Url,
     request: &TapRequest<'_>,
     auth: Option<&AuthHeader>,
+    success: SuccessBody,
 ) -> Result<Vec<u8>> {
     let authority = url.host_str().ok_or_else(|| {
         BridgeError::InvalidMerchantUrl(format!("URL missing host: {}", request.merchant_url))
@@ -301,12 +343,31 @@ async fn send_attempt(
     }
 
     let response = builder.body(body).send().await?;
+    if success == SuccessBody::Discard && response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let sent: Vec<&str> = match &request.payload {
+        TapPayload::Acro(context) => {
+            vec![&context.ip_address, &context.zip, &context.device_data.user_agent]
+        }
+        TapPayload::Json(_) | TapPayload::Prepared { .. } => Vec::new(),
+    };
     let excerpt = if auth.is_some() {
         ExcerptPolicy::Withhold
     } else {
-        ExcerptPolicy::Include
+        ExcerptPolicy::Include(&sent)
     };
-    read_response(response, excerpt).await
+    read_response(response, excerpt, request.method).await
+}
+
+/// Parses the body of a successful response to a state-changing request.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::AcceptedResponseUnreadable`] if parsing fails. The parser's message is
+/// dropped because it quotes merchant values.
+pub(crate) fn parse_accepted<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|_| BridgeError::AcceptedResponseUnreadable)
 }
 
 /// Builds a URL path with properly encoded query parameters.
@@ -397,6 +458,18 @@ mod tests {
         )
     }
 
+    fn context() -> ContextualData {
+        ContextualData {
+            country_code: "US".to_owned(),
+            zip: "94025".to_owned(),
+            ip_address: "192.0.2.7".to_owned(),
+            device_data: crate::tap::acro::DeviceData {
+                user_agent: "agent/1.0".to_owned(),
+                platform: "macOS".to_owned(),
+            },
+        }
+    }
+
     fn request(payload: TapPayload) -> TapRequest<'static> {
         TapRequest {
             merchant_url: "https://merchant.example.com",
@@ -414,9 +487,16 @@ mod tests {
         let (url, server) = serve_once().await;
         let payload = TapPayload::prepared("nonce-42".to_owned(), &serde_json::json!({"a": 1}));
 
-        send_attempt(&HTTP_CLIENT, &signer(), &url, &request(payload.unwrap()), None)
-            .await
-            .unwrap();
+        send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(payload.unwrap()),
+            None,
+            SuccessBody::Read,
+        )
+        .await
+        .unwrap();
 
         let sent = server.await.unwrap();
         assert!(sent.ends_with("\r\n\r\n{\"a\":1}"), "{sent}");
@@ -442,22 +522,15 @@ mod tests {
             }
         });
         let client = Client::builder().timeout(Duration::from_millis(100)).build().unwrap();
-        let mut get = request(TapPayload::Acro(ContextualData {
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.0.2.7".to_owned(),
-            device_data: crate::tap::acro::DeviceData {
-                user_agent: "agent/1.0".to_owned(),
-                platform: "macOS".to_owned(),
-            },
-        }));
+        let mut get = request(TapPayload::Acro(context()));
         get.method = HttpMethod::Get;
         let policy =
             RetryPolicy { initial_delay: Duration::from_millis(1), ..RetryPolicy::default() };
 
-        let error = send_with_retry(&client, &signer(), &url, &get, None, &policy)
-            .await
-            .unwrap_err();
+        let error =
+            send_with_retry(&client, &signer(), &url, &get, None, SuccessBody::Read, &policy)
+                .await
+                .unwrap_err();
 
         assert_matches!(&error, BridgeError::HttpError(e) if e.is_timeout(), "{error:?}");
         assert!(is_retryable(&error));
@@ -491,10 +564,17 @@ mod tests {
         get.method = HttpMethod::Get;
 
         for _ in 0..=CircuitBreakerConfig::default().failure_threshold {
-            let error =
-                send_with_retry(&HTTP_CLIENT, &signer(), &url, &get, None, &RetryPolicy::default())
-                    .await
-                    .unwrap_err();
+            let error = send_with_retry(
+                &HTTP_CLIENT,
+                &signer(),
+                &url,
+                &get,
+                None,
+                SuccessBody::Read,
+                &RetryPolicy::default(),
+            )
+            .await
+            .unwrap_err();
             assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
         }
     }
@@ -541,6 +621,7 @@ mod tests {
             &url,
             &request(TapPayload::Json(Vec::new())),
             Some(&header),
+            SuccessBody::Read,
         )
         .await
         .unwrap_err()
@@ -549,6 +630,47 @@ mod tests {
         assert!(server.await.unwrap().contains("s3cr3t"));
         assert!(error.contains("400") && error.contains("excerpt withheld"), "{error}");
         assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_error_excerpt_masks_the_context_that_was_sent() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let _read = socket.read(&mut head).await.unwrap();
+            let body = "bad ip 192.0.2.7 zip 94025 agent agent/1.0";
+            let response = format!(
+                "HTTP/1.1 400 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let error = send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(TapPayload::Acro(context())),
+            None,
+            SuccessBody::Read,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            error.ends_with(
+                "untrusted merchant output: bad ip [masked] zip [masked] agent [masked]"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

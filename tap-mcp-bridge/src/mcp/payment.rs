@@ -12,7 +12,10 @@ use zeroize::Zeroizing;
 use crate::{
     error::{BridgeError, Result},
     mcp::{
-        http::{HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request},
+        http::{
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted,
+        },
         models::PaymentResult,
     },
     security::{KeyedRateLimiter, RateLimitConfig},
@@ -247,8 +250,7 @@ pub async fn process_payment(
     })
     .await?;
 
-    let payment_result: PaymentResult = serde_json::from_slice(&response)
-        .map_err(|e| BridgeError::MerchantError(format!("failed to parse payment result: {e}")))?;
+    let payment_result: PaymentResult = parse_accepted(&response)?;
 
     Ok(payment_result)
 }

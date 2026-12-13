@@ -7,7 +7,7 @@ use crate::{
     error::{BridgeError, Result},
     mcp::{
         context::ConsumerContext,
-        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request},
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request_discarding_body},
     },
     tap::{InteractionType, TapSigner},
 };
@@ -105,7 +105,7 @@ pub async fn checkout_with_tap(
         ("intent", &params.intent),
     ])?;
 
-    execute_tap_request(signer, TapRequest {
+    execute_tap_request_discarding_body(signer, TapRequest {
         merchant_url: &params.merchant_url,
         consumer_id: &params.consumer_id,
         method: HttpMethod::Post,
@@ -167,7 +167,7 @@ pub async fn browse_merchant(signer: &TapSigner, params: BrowseParams) -> Result
     let path =
         super::http::build_url_with_query("/catalog", &[("consumer_id", &params.consumer_id)])?;
 
-    execute_tap_request(signer, TapRequest {
+    execute_tap_request_discarding_body(signer, TapRequest {
         merchant_url: &params.merchant_url,
         consumer_id: &params.consumer_id,
         method: HttpMethod::Get,

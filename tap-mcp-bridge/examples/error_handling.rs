@@ -350,5 +350,10 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
             eprintln!("   ✗ Merchant response exceeds {limit} bytes");
             eprintln!("   → Fix: Contact merchant support");
         }
+
+        Err(BridgeError::AcceptedResponseUnreadable) => {
+            eprintln!("   ✗ Merchant accepted the request but its response is unreadable");
+            eprintln!("   → Do not retry: check the order or payment status with the merchant");
+        }
     }
 }

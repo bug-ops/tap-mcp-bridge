@@ -365,11 +365,11 @@ pub enum BridgeError {
     /// Merchant answered with a non-success HTTP status.
     ///
     /// Carries the status so retry logic can tell server failures from client errors.
-    #[error("merchant returned status {status}: {excerpt}")]
+    #[error("merchant returned status {status}; untrusted merchant output: {excerpt}")]
     MerchantStatus {
         /// HTTP status returned by the merchant.
         status: reqwest::StatusCode,
-        /// Bounded excerpt of the response body.
+        /// Bounded, masked excerpt of the response body. Untrusted: the merchant controls it.
         excerpt: String,
     },
 
@@ -381,6 +381,16 @@ pub enum BridgeError {
         /// Maximum accepted body size in bytes.
         limit: usize,
     },
+
+    /// Merchant accepted a state-changing request but its response could not be used.
+    ///
+    /// The change may already be in effect, so repeating the request could pay or order twice.
+    /// Carries nothing from the response, which is untrusted.
+    #[error(
+        "the merchant received the request and returned success, but the response could not be \
+         read; do not retry the request"
+    )]
+    AcceptedResponseUnreadable,
 }
 
 #[cfg(test)]

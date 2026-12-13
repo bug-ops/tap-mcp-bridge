@@ -270,7 +270,8 @@ impl HttpTransport {
             .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
             .collect();
 
-        let response_body = body::read_response(response, ExcerptPolicy::Include).await?;
+        let response_body =
+            body::read_response(response, ExcerptPolicy::Include(&[]), method).await?;
 
         Ok(TransportResponse { status, body: response_body, headers })
     }
