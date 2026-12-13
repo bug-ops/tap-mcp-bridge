@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#PR)
-- Signatures cover `@query` and a non-default port in `@authority` (#PR)
-- `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget` (#PR)
-- Writes with an unknown effect return `BridgeError::OutcomeUnknown` with a `transport::WriteMethod`; the error handling example covers it (#PR)
-- A `merchant_url` with a query or fragment is rejected (#PR)
+- Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#383)
+- Signatures cover `@query` and a non-default port in `@authority` (#383)
+- `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget` (#383)
+- Writes with an unknown effect return `BridgeError::OutcomeUnknown` with a `transport::WriteMethod`; the error handling example covers it (#383)
+- A `merchant_url` with a query or fragment is rejected (#383)
 - Minimum supported Rust version is 1.96 (#247) (#370)
 - Consumer context fields are removed from 12 body-bearing `*Params` and four MCP tool schemas; the rest take them as `context: ConsumerContext` (#239, #242, #229, #256) (#370)
 - `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#240) (#370)
@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Signatures and requests include the merchant base path (#PR)
+- Signatures and requests include the merchant base path (#383)
 - `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
 - `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231) (#370)
 - ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires (#370)
@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The replay cache sweep visits only expired nonces (#PR)
+- The replay cache sweep visits only expired nonces (#383)
 - All GitHub Actions are pinned to full commit SHAs (#375)
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
 - Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331) (#370)
@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Request paths with encoded dot segments or backslashes are rejected (#PR)
+- Request paths with encoded dot segments or backslashes are rejected (#383)
 - `cargo deny` bans `ring`, which has no post-quantum support (#375)
 - The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#375)
 
