@@ -9,6 +9,7 @@ use tracing::{info, instrument};
 use crate::{
     error::Result,
     mcp::{
+        context::ConsumerContext,
         http::{
             HttpMethod, build_url_with_query, create_http_client, execute_tap_request_with_acro,
         },
@@ -56,17 +57,9 @@ pub struct GetCartParams {
     /// Cart ID.
     pub cart_id: String,
 
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// ACRO contextual data.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for updating cart item.
@@ -197,12 +190,12 @@ pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartS
     info!("fetching cart state");
 
     let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
+        country_code: params.context.country_code,
+        zip: params.context.zip,
+        ip_address: params.context.ip_address,
         device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
+            user_agent: params.context.user_agent,
+            platform: params.context.platform,
         },
     };
 
@@ -407,15 +400,17 @@ mod tests {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
             cart_id: "cart-abc".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.0.100".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
+            context: ConsumerContext {
+                country_code: "GB".to_owned(),
+                zip: "SW1A1AA".to_owned(),
+                ip_address: "192.168.0.100".to_owned(),
+                user_agent: "Safari/17.0".to_owned(),
+                platform: "macOS".to_owned(),
+            },
         };
 
         assert_eq!(params.cart_id, "cart-abc");
-        assert_eq!(params.country_code, "GB");
+        assert_eq!(params.context.country_code, "GB");
     }
 
     #[test]
@@ -541,11 +536,13 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
                 cart_id: cart_id.to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
             assert_eq!(params.cart_id, cart_id);
@@ -630,11 +627,13 @@ mod tests {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
             cart_id: cart_id.to_owned(),
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "12345".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Test/1.0".to_owned(),
+                platform: "Test".to_owned(),
+            },
         };
 
         assert_eq!(add_params.cart_id.as_ref().unwrap(), &get_params.cart_id);

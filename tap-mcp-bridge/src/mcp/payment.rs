@@ -93,9 +93,11 @@ pub enum PaymentMethodParams {
     },
 }
 
-impl From<PaymentMethodParams> for PaymentMethod {
-    fn from(params: PaymentMethodParams) -> Self {
-        match params {
+impl TryFrom<PaymentMethodParams> for PaymentMethod {
+    type Error = BridgeError;
+
+    fn try_from(params: PaymentMethodParams) -> Result<Self> {
+        Ok(match params {
             PaymentMethodParams::Card {
                 card_number,
                 expiry_month,
@@ -129,7 +131,7 @@ impl From<PaymentMethodParams> for PaymentMethod {
                 wallet_token,
                 account_holder_name,
             }),
-        }
+        })
     }
 }
 
@@ -235,7 +237,7 @@ pub async fn process_payment(
     let merchant_public_key = RsaPublicKey::from_pem(params.merchant_public_key_pem.as_bytes())?;
 
     // Convert params to PaymentMethod
-    let payment_method: PaymentMethod = params.payment_method.into();
+    let payment_method = PaymentMethod::try_from(params.payment_method)?;
 
     // Generate nonce (will be shared between HTTP signature and APC)
     let nonce = uuid::Uuid::new_v4().to_string();
@@ -382,7 +384,7 @@ mod tests {
             cardholder_name: "John Doe".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         assert!(matches!(payment_method, PaymentMethod::Card(_)));
     }
 
@@ -404,7 +406,7 @@ mod tests {
                 cardholder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::Card(data) = payment_method else {
                 unreachable!("expected Card variant");
             };
@@ -424,7 +426,7 @@ mod tests {
             account_holder_name: "Jane Doe".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         assert!(matches!(payment_method, PaymentMethod::BankAccount(_)));
     }
 
@@ -440,7 +442,7 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::BankAccount(data) = payment_method else {
                 unreachable!("expected BankAccount variant");
             };
@@ -456,7 +458,7 @@ mod tests {
             account_holder_name: "John Smith".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         assert!(matches!(payment_method, PaymentMethod::DigitalWallet(_)));
     }
 
@@ -471,7 +473,7 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::DigitalWallet(data) = payment_method else {
                 unreachable!("expected DigitalWallet variant");
             };
@@ -575,7 +577,7 @@ mod tests {
             cardholder_name: "Jane Smith".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::Card(data) = payment_method else {
             unreachable!("expected Card variant");
         };
@@ -595,7 +597,7 @@ mod tests {
             account_holder_name: "Bob Johnson".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::BankAccount(data) = payment_method else {
             unreachable!("expected BankAccount variant");
         };
@@ -613,7 +615,7 @@ mod tests {
             account_holder_name: "Alice Brown".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::DigitalWallet(data) = payment_method else {
             unreachable!("expected DigitalWallet variant");
         };
@@ -677,7 +679,7 @@ mod tests {
             cardholder_name: "Test User".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::Card(data) = payment_method else {
             unreachable!("expected Card variant");
         };
@@ -697,7 +699,7 @@ mod tests {
                 cardholder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::Card(data) = payment_method else {
                 unreachable!("expected Card variant");
             };

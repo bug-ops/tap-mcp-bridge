@@ -202,6 +202,39 @@ pub struct PaymentResult {
     pub message: Option<String>,
 }
 
+/// ISO 4217 currency code, validated and normalized to uppercase.
+///
+/// Prevents free-form text from being used where a currency is expected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrencyCode(String);
+
+impl CurrencyCode {
+    /// Returns the uppercase three-letter code.
+    #[must_use]
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    pub fn as_str(&self) -> &str {
+        todo!()
+    }
+}
+
+impl std::str::FromStr for CurrencyCode {
+    type Err = crate::error::BridgeError;
+
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn from_str(_value: &str) -> Result<Self, Self::Err> {
+        todo!()
+    }
+}
+
+impl TryFrom<String> for CurrencyCode {
+    type Error = crate::error::BridgeError;
+
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn try_from(_value: String) -> Result<Self, Self::Error> {
+        todo!()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

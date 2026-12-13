@@ -75,6 +75,7 @@
 //! ```
 
 pub mod cart;
+pub mod context;
 pub mod http;
 pub mod models;
 pub mod orders;

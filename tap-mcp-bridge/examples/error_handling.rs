@@ -162,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Demonstrates comprehensive error handling with recovery guidance.
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "Example function demonstrating comprehensive error handling patterns"
 )]
@@ -331,6 +331,16 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
         Err(BridgeError::PlanNotFound(msg)) => {
             eprintln!("   ✗ Plan not found: {msg}");
             eprintln!("   → Verify plan ID exists and is active");
+        }
+
+        Err(BridgeError::MerchantStatus { status, excerpt }) => {
+            eprintln!("   ✗ Merchant returned status {status}: {excerpt}");
+            eprintln!("   → Retry: Only server errors are worth retrying");
+        }
+
+        Err(BridgeError::ResponseTooLarge { limit }) => {
+            eprintln!("   ✗ Merchant response exceeds {limit} bytes");
+            eprintln!("   → Fix: Contact merchant support");
         }
     }
 }

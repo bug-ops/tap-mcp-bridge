@@ -24,6 +24,7 @@ use tap_mcp_bridge::{
     error::Result,
     mcp::{
         cart::{AddToCartParams, GetCartParams, UpdateCartItemParams},
+        context::ConsumerContext,
         models::Address,
         orders::CreateOrderParams,
         payment::{PaymentMethodParams, ProcessPaymentParams},
@@ -199,11 +200,13 @@ async fn main() -> Result<()> {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
         cart_id: cart_id.to_owned(),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
+        context: ConsumerContext {
+            country_code: country_code.to_owned(),
+            zip: zip.to_owned(),
+            ip_address: ip_address.to_owned(),
+            user_agent: user_agent.to_owned(),
+            platform: platform.to_owned(),
+        },
     };
 
     println!("Fetching current cart state...");

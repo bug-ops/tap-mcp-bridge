@@ -238,6 +238,7 @@ where
     clippy::match_same_arms,
     reason = "separate arms for clarity and future extensibility"
 )]
+#[expect(clippy::todo, reason = "W0 signature stub")]
 pub fn is_retryable(error: &BridgeError) -> bool {
     match error {
         BridgeError::HttpError(e) => {
@@ -278,6 +279,7 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         | BridgeError::PaymentMethodChangeError(_)
         | BridgeError::SubscriptionNotFound(_)
         | BridgeError::PlanNotFound(_) => false,
+        BridgeError::MerchantStatus { .. } | BridgeError::ResponseTooLarge { .. } => todo!(),
     }
 }
 

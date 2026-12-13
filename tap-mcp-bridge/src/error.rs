@@ -361,6 +361,26 @@ pub enum BridgeError {
     /// This error occurs when a subscription plan with the given ID does not exist.
     #[error("Plan not found: {0}")]
     PlanNotFound(String),
+
+    /// Merchant answered with a non-success HTTP status.
+    ///
+    /// Carries the status so retry logic can tell server failures from client errors.
+    #[error("merchant returned status {status}: {excerpt}")]
+    MerchantStatus {
+        /// HTTP status returned by the merchant.
+        status: reqwest::StatusCode,
+        /// Bounded excerpt of the response body.
+        excerpt: String,
+    },
+
+    /// Merchant response body exceeded the size cap.
+    ///
+    /// Rejected to bound memory use against hostile or broken merchants.
+    #[error("merchant response exceeds {limit} bytes")]
+    ResponseTooLarge {
+        /// Maximum accepted body size in bytes.
+        limit: usize,
+    },
 }
 
 #[cfg(test)]

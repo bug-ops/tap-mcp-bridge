@@ -46,6 +46,14 @@ pub trait MerchantApi: Send + Sync {
     /// Returns the field mapper for this merchant.
     fn field_mapper(&self) -> &dyn FieldMapper;
 
+    /// Returns the credentials the bridge must attach to requests for this merchant.
+    ///
+    /// `None` means the merchant needs no authentication beyond TAP signatures.
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn auth_config(&self) -> Option<&crate::merchant::config::AuthConfig> {
+        todo!()
+    }
+
     /// Returns the request transformer (if any custom transformation needed).
     fn request_transformer(&self) -> Option<&dyn RequestTransformer> {
         None

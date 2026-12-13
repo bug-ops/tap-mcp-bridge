@@ -59,6 +59,7 @@ use tap_mcp_bridge::{
             add_to_cart, get_cart, remove_from_cart, update_cart_item,
         },
         checkout_with_tap,
+        context::ConsumerContext,
         models::Address,
         orders::{CreateOrderParams, GetOrderParams, create_order, get_order},
         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment},
@@ -880,11 +881,13 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             cart_id: params.0.cart_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: ConsumerContext {
+                country_code: params.0.country_code,
+                zip: params.0.zip,
+                ip_address: params.0.ip_address,
+                user_agent: params.0.user_agent,
+                platform: params.0.platform,
+            },
         };
 
         let cart = get_cart(&self.signer, lib_params).await.map_err(|e| {

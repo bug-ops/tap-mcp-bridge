@@ -564,7 +564,7 @@ pub async fn create_subscription(
     {
         let merchant_public_key =
             crate::tap::apc::RsaPublicKey::from_pem(merchant_key_pem.as_bytes())?;
-        let payment_method = payment_method.into();
+        let payment_method = payment_method.try_into()?;
         let nonce = uuid::Uuid::new_v4().to_string();
         let apc_jwe = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
         Some(serde_json::to_string(&apc_jwe).map_err(|e| {
@@ -1052,7 +1052,7 @@ pub async fn update_payment_method(
 
     let merchant_public_key =
         crate::tap::apc::RsaPublicKey::from_pem(params.merchant_public_key_pem.as_bytes())?;
-    let payment_method = params.payment_method.into();
+    let payment_method = params.payment_method.try_into()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let apc_jwe = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
     let apc_json = serde_json::to_string(&apc_jwe).map_err(|e| {

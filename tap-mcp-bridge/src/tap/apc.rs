@@ -616,6 +616,74 @@ impl Drop for DigitalWalletData {
     }
 }
 
+/// Card expiry month, 1 to 12.
+///
+/// Keeps the accepted text so the wire bytes do not change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiryMonth(String);
+
+impl ExpiryMonth {
+    /// Returns the text exactly as accepted.
+    #[must_use]
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    pub fn as_str(&self) -> &str {
+        todo!()
+    }
+}
+
+impl std::str::FromStr for ExpiryMonth {
+    type Err = BridgeError;
+
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn from_str(_value: &str) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// Card expiry year, two or four digits.
+///
+/// Keeps the accepted text so the wire bytes do not change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiryYear(String);
+
+impl ExpiryYear {
+    /// Returns the text exactly as accepted.
+    #[must_use]
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    pub fn as_str(&self) -> &str {
+        todo!()
+    }
+}
+
+impl std::str::FromStr for ExpiryYear {
+    type Err = BridgeError;
+
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn from_str(_value: &str) -> Result<Self> {
+        todo!()
+    }
+}
+
+/// Kind of bank account.
+///
+/// A closed set, so that no other value can reach the payment wire format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountType {
+    /// Checking account.
+    Checking,
+    /// Savings account.
+    Savings,
+}
+
+impl std::str::FromStr for AccountType {
+    type Err = BridgeError;
+
+    #[expect(clippy::todo, reason = "W0 signature stub")]
+    fn from_str(_value: &str) -> Result<Self> {
+        todo!()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
