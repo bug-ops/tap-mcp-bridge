@@ -48,7 +48,7 @@ Configure your MCP client (Claude Desktop, etc.):
 ```
 
 > [!IMPORTANT]
-> Requires Rust 1.94+ (Edition 2024, resolver v3).
+> Requires Rust 1.96+ (Edition 2024, resolver v3).
 
 ## Quick Example
 
@@ -89,6 +89,8 @@ The server exposes tools for AI agents:
 | `create_order` | Create order from cart |
 | `get_order` | Get order status |
 | `process_payment` | Complete payment with APC encryption |
+
+Tools that send an ACRO also require the consumer context fields `country_code`, `zip`, `ip_address`, `user_agent` and `platform`: `checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `get_cart`, `remove_from_cart` and `get_order`. `add_to_cart`, `update_cart_item`, `create_order` and `process_payment` do not accept them.
 
 ## Features
 
@@ -159,11 +161,10 @@ let transport = HttpTransport::with_config(&config)?;
 
 ### Production Features
 
-- **Retry with backoff** — Exponential backoff with jitter for transient failures
-- **Circuit breaker** — Protection against cascading failures
+- **Retry with backoff** — Exponential backoff with jitter for transient failures of bodiless `GET` requests; requests that may change merchant state are sent once
+- **Circuit breaker** — Per-merchant-origin protection for those `GET` requests
 - **Rate limiting** — Token bucket algorithm for request throttling
 - **Audit logging** — Structured security events with sensitive data redaction
-- **Prometheus metrics** — Request counters, error rates, latency tracking
 - **Replay protection** — UUID v4 nonce with TTL-driven, fail-closed cache validation
 
 ### Security
@@ -220,6 +221,7 @@ cargo run --example apc_generation
 name = "My Merchant"
 base_url = "https://api.merchant.com"
 api_prefix = "/api/v1"
+pagination = "page_based"  # or "offset_based", "cursor_based"
 
 [endpoints]
 products = "/products"
@@ -236,9 +238,7 @@ customer_id = "consumer_id"
 [auth]
 type = "api_key"
 header = "X-API-Key"
-env_var = "MERCHANT_API_KEY"
-
-pagination = "page_based"  # or "offset_based", "cursor_based"
+env_var = "MERCHANT_API_KEY"  # type = "bearer" needs only env_var
 ```
 
 ### Transport Configuration (TOML)

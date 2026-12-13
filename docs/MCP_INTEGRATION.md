@@ -47,7 +47,12 @@ MCP uses JSON-RPC 2.0 for communication between agent and server:
     "arguments": {
       "merchant_url": "https://merchant.example.com",
       "consumer_id": "user-123",
-      "intent": "payment"
+      "intent": "payment",
+      "country_code": "US",
+      "zip": "94025",
+      "ip_address": "203.0.113.10",
+      "user_agent": "Mozilla/5.0",
+      "platform": "macOS"
     }
   }
 }
@@ -111,9 +116,14 @@ Execute a TAP-authenticated checkout transaction.
       "payment_method": {
         "type": "object",
         "description": "Payment credentials (card, bank account, or digital wallet)"
-      }
+      },
+      "country_code": { "type": "string", "description": "ISO 3166-1 alpha-2 country code" },
+      "zip": { "type": "string", "description": "Postal code" },
+      "ip_address": { "type": "string", "description": "IP address" },
+      "user_agent": { "type": "string", "description": "User agent" },
+      "platform": { "type": "string", "description": "Platform" }
     },
-    "required": ["merchant_url", "consumer_id", "intent"]
+    "required": ["merchant_url", "consumer_id", "intent", "country_code", "zip", "ip_address", "user_agent", "platform"]
   }
 }
 ```
@@ -190,9 +200,14 @@ Browse merchant catalog with TAP authentication.
       "filters": {
         "type": "object",
         "description": "Optional filters (category, price range, etc.)"
-      }
+      },
+      "country_code": { "type": "string", "description": "ISO 3166-1 alpha-2 country code" },
+      "zip": { "type": "string", "description": "Postal code" },
+      "ip_address": { "type": "string", "description": "IP address" },
+      "user_agent": { "type": "string", "description": "User agent" },
+      "platform": { "type": "string", "description": "Platform" }
     },
-    "required": ["merchant_url", "consumer_id"]
+    "required": ["merchant_url", "consumer_id", "country_code", "zip", "ip_address", "user_agent", "platform"]
   }
 }
 ```
