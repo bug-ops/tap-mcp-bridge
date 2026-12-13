@@ -36,17 +36,14 @@
 
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
-#![allow(
-    clippy::multiple_crate_versions,
-    reason = "Transitive dependency version conflicts from rmcp and reqwest"
-)]
 
 mod merchants;
 mod observability;
+mod stdio;
 
-use std::{env, ffi::OsString, sync::Arc, time::Instant};
+use std::{borrow::Cow, env, ffi::OsString, sync::Arc, time::Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use merchants::MerchantRegistry;
@@ -60,8 +57,8 @@ use rmcp::{
     },
     schemars,
     schemars::JsonSchema,
-    service::{RequestContext, ServiceExt},
-    tool, tool_router, transport,
+    service::{RequestContext, ServerInitializeError, ServiceExt},
+    tool, tool_router,
 };
 use serde::Deserialize;
 use tap_mcp_bridge::{
@@ -583,7 +580,7 @@ struct ProcessPaymentRequest {
 // derive a `null` JSON Schema and reproduce the original bug, so the brace-form is
 // load-bearing.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-#[allow(
+#[expect(
     clippy::empty_structs_with_brackets,
     reason = "brace-form is required for derive(JsonSchema) to emit type:object"
 )]
@@ -1062,6 +1059,26 @@ impl ServerHandler for TapMcpServer {
     }
 }
 
+/// Why the server could not be initialized, without the message that caused it: the SDK's error
+/// text quotes what the client sent. A transport failure carries only the SDK's own context and
+/// the I/O error, so both are kept.
+fn initialization_failure(error: &ServerInitializeError) -> Cow<'static, str> {
+    let fixed = match error {
+        ServerInitializeError::ExpectedInitializeRequest(_) => {
+            "the first message was not an initialize request"
+        }
+        ServerInitializeError::ConnectionClosed(_) => "the connection closed",
+        ServerInitializeError::UnexpectedInitializeResponse(_) => "unexpected initialize result",
+        ServerInitializeError::InitializeFailed(_) => "the initialize request was rejected",
+        ServerInitializeError::TransportError { error, context } => {
+            return format!("transport error while {context}: {}", error.error).into();
+        }
+        ServerInitializeError::Cancelled => "cancelled",
+        _ => "unknown reason",
+    };
+    fixed.into()
+}
+
 /// Main entry point for TAP-MCP server.
 ///
 /// Initializes logging, loads configuration, creates TAP signer,
@@ -1070,8 +1087,18 @@ impl ServerHandler for TapMcpServer {
 /// # Errors
 ///
 /// Returns error if initialization, configuration, or server execution fails.
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("Failed to start the async runtime")?;
+    let result = runtime.block_on(run());
+    // Dropping the runtime would wait for a read of stdin that only the client can end.
+    runtime.shutdown_background();
+    result
+}
+
+async fn run() -> Result<()> {
     // Initialize observability first
     let log_format = LogFormat::from_env();
     observability::init_observability(log_format);
@@ -1107,13 +1134,15 @@ async fn main() -> Result<()> {
     info!("Press Ctrl+C to shutdown");
 
     // Serve on stdio transport with graceful shutdown
-    let transport = transport::stdio();
+    let transport = stdio::transport();
 
     // `Service::serve` resolves once the service is initialized and returns a
     // `RunningService` whose background task drives the request loop. Awaiting
     // `serve` directly would race the loop and cause the binary to exit right
     // after `initialize`, dropping every subsequent request.
-    let running = server.serve(transport).await.context("Server initialization failed")?;
+    let running = server.serve(transport).await.map_err(|error| {
+        anyhow!("Server initialization failed: {}", initialization_failure(&error))
+    })?;
 
     tokio::select! {
         result = running.waiting() => {
@@ -1346,9 +1375,26 @@ mod tests {
         // Regression for #120: rmcp's dispatcher feeds the JSON-RPC `arguments`
         // (or `{}` if absent) to this type's deserializer. An empty map must
         // succeed; that's the convention every MCP client uses for parameter-less
-        // tools. `null` and `arguments`-omitted are normalized by rmcp to `{}`
-        // before reaching us, so the e2e contract is covered by this single check.
+        // tools. rmcp supplies `{}` for omitted `arguments` and the stdin filter turns
+        // `null` into `{}`, so the e2e contract is covered by this single check.
         assert!(serde_json::from_str::<EmptyRequest>("{}").is_ok());
+    }
+
+    #[test]
+    fn test_transport_failure_keeps_context_and_io_error() {
+        let error = ServerInitializeError::TransportError {
+            error: rmcp::transport::DynamicTransportError::from_parts(
+                "stdio",
+                std::any::TypeId::of::<()>(),
+                Box::new(std::io::Error::other("broken pipe")),
+            ),
+            context: "sending initialize response".into(),
+        };
+
+        assert_eq!(
+            initialization_failure(&error),
+            "transport error while sending initialize response: broken pipe"
+        );
     }
 
     // Fails to compile when a field of either type has no counterpart.

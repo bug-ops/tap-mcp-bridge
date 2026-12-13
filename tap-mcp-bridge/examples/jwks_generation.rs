@@ -3,8 +3,7 @@
 //! Demonstrates how to generate and serve agent public keys
 //! in JWKS format for merchant verification.
 
-#![allow(clippy::print_stdout, reason = "examples need output")]
-#![allow(clippy::use_debug, reason = "examples need output")]
+#![expect(clippy::print_stdout, reason = "examples need output")]
 
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::tap::TapSigner;

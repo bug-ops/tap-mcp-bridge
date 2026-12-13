@@ -57,6 +57,7 @@ The server reads these environment variables:
 | `TAP_SIGNING_KEY` | Yes | Private key, encoded as the algorithm requires (see below) |
 | `TAP_MERCHANT_CONFIGS` | No | Merchant TOML files, separated like `PATH` (see [Merchant Credentials](#merchant-credentials)) |
 | `RUST_LOG` | No | Log level, `info` by default |
+| `LOG_FORMAT` | No | Log format: `pretty` (default) or `json` |
 
 All merchant tools share one rate limit of 10 calls per second with a burst of 5. A call over the limit is rejected and does not reach the merchant. `process_payment` also has a limit per consumer.
 

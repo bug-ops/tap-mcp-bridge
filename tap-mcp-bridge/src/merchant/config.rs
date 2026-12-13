@@ -763,7 +763,7 @@ pub enum PaginationStyle {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::unreachable,
     reason = "test code uses unreachable for expected-path assertions"
 )]

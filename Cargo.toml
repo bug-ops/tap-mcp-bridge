@@ -24,7 +24,7 @@ jsonwebtoken = "11"
 lru = "0.19"
 proptest = "1"
 reqwest = { version = "0.13", default-features = false }
-rmcp = "~3.12"
+rmcp = "~3.13"
 rust_decimal = "1.42"
 secrecy = "0.10"
 serde = "1"
@@ -63,6 +63,7 @@ perf = { level = "warn", priority = -1 }
 style = { level = "warn", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
 
+allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 as_underscore = "warn"
 clone_on_ref_ptr = "warn"
@@ -84,6 +85,8 @@ lossy_float_literal = "warn"
 mem_forget = "warn"
 mixed_read_write_in_expression = "warn"
 module_name_repetitions = "allow"
+# Configured here: an attribute `expect` would depend on the dependency graph.
+multiple_crate_versions = "allow"
 mutex_atomic = "warn"
 needless_raw_strings = "warn"
 panic = "warn"

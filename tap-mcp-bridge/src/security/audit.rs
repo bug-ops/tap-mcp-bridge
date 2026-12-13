@@ -106,7 +106,7 @@ impl AuditEvent {
     /// let event = AuditEvent::new(AuditEventType::CheckoutAttempted, "agent-456", Uuid::new_v4());
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::impl_trait_in_params,
         reason = "impl Into<String> is idiomatic for builder methods"
     )]
@@ -132,7 +132,7 @@ impl AuditEvent {
     ///     .with_merchant_url("https://merchant.example.com/checkout");
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::impl_trait_in_params,
         reason = "impl Into<String> is idiomatic for builder methods"
     )]
@@ -157,7 +157,7 @@ impl AuditEvent {
     ///     .with_consumer_id(redact_consumer_id(consumer_id));
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::impl_trait_in_params,
         reason = "impl Into<String> is idiomatic for builder methods"
     )]
@@ -178,7 +178,7 @@ impl AuditEvent {
     ///     .with_nonce("550e8400-e29b-41d4-a716-446655440000");
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::impl_trait_in_params,
         reason = "impl Into<String> is idiomatic for builder methods"
     )]
@@ -201,7 +201,7 @@ impl AuditEvent {
     ///     .with_error("Network timeout after 30s");
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::impl_trait_in_params,
         reason = "impl Into<String> is idiomatic for builder methods"
     )]
@@ -225,7 +225,7 @@ impl AuditEvent {
     ///     .with_duration(Duration::from_millis(1250));
     /// ```
     #[must_use]
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         reason = "duration in ms fits u64 for practical values"
     )]
@@ -430,7 +430,7 @@ macro_rules! audit {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::str_to_string,
     reason = "test code uses this pattern for readability"
 )]

@@ -16,7 +16,7 @@
 //! cargo run --example basic_checkout
 //! ```
 
-#![allow(
+#![expect(
     clippy::print_stdout,
     clippy::print_stderr,
     clippy::str_to_string,

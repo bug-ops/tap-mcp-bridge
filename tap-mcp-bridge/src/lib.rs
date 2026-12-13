@@ -307,10 +307,6 @@
 
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
-#![allow(
-    clippy::multiple_crate_versions,
-    reason = "transitive dependencies from rmcp and reqwest"
-)]
 
 pub mod error;
 pub mod mcp;

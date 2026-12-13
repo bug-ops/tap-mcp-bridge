@@ -11,10 +11,9 @@
 //! cargo run --example error_handling
 //! ```
 
-#![allow(
+#![expect(
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::str_to_string,
     clippy::uninlined_format_args,
     clippy::use_debug,
     reason = "examples are allowed to use println and simple formatting"

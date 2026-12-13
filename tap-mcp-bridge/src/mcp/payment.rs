@@ -409,7 +409,7 @@ pub async fn process_payment_rate_limited<M: MerchantApi>(
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::unreachable,
     reason = "tests use unreachable! for exhaustive pattern matching"
 )]

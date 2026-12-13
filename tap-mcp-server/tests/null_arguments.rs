@@ -1,4 +1,4 @@
-//! Guards the `rmcp` requirement: 3.13 rejects `tools/call` with `"arguments": null`.
+//! `rmcp` 3.13 rejects `tools/call` with `"arguments": null`; the stdin filter normalises it.
 
 mod common;
 

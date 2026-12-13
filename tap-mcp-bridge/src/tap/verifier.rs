@@ -304,7 +304,7 @@ impl TapVerifier {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::panic,
     reason = "test code uses panic for assertion on unexpected errors"
 )]

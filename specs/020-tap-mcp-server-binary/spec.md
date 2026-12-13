@@ -1,13 +1,13 @@
 # Spec 020 — `tap-mcp-server` Binary: MCP Stdio Server Exposing TAP Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing and the merchant auth changes)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing, the merchant auth changes and the rmcp 3.13 upgrade)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
 **Discovered**: Authored during specs migration cycle, 2026-08-08, closing the
 subsystem-coverage gap against `.claude/rules/continuous-improvement.md` §
 Project Subsystems
-**Source**: `tap-mcp-server/src/{main,merchants}.rs`
+**Source**: `tap-mcp-server/src/{main,merchants,stdio}.rs`
 
 > [!note]
 > Describes existing, tested code. This is the binary crate that consumes
@@ -30,7 +30,7 @@ Running `tap-mcp-server` with three required environment variables
 (`TAP_AGENT_ID`, `TAP_AGENT_DIRECTORY`, `TAP_SIGNING_KEY`) and the optional
 `TAP_SIGNING_ALGORITHM` produces a working
 MCP server an agent client can `initialize` and `tools/list`/`tools/call`
-against, with graceful shutdown on Ctrl-C.
+against, with shutdown on Ctrl-C or when stdin closes.
 
 ### Out of Scope
 
@@ -48,6 +48,7 @@ against, with graceful shutdown on Ctrl-C.
 | `ConsumerContextArgs` | Consumer context flattened into the tools that send an ACRO | `add_to_cart`, `update_cart_item`, `create_order` and `process_payment` do not take it |
 | `PaymentMethodRequest` | Describes only the JSON schema of `payment_method` | the server deserializes straight into the library's `PaymentMethodParams`; the `tools/list` schema is unchanged |
 | `EmptyRequest` | Zero-field request marker for parameterless tools | Declared as `struct EmptyRequest {}` (brace form), not a unit struct |
+| `stdio` transport | Line filter on stdin and redaction of invalid-params errors around `rmcp`'s codec | replacements keep the length of the line; all other bytes are unchanged |
 
 ## 3. Functional Requirements
 
@@ -59,10 +60,10 @@ against, with graceful shutdown on Ctrl-C.
 | FR-4 | THE SYSTEM SHALL register exactly these MCP tools via `#[tool_router]`/`#[tool]`: `checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`, `verify_agent_identity` | must |
 | FR-5 | WHEN a tool takes no parameters THE SYSTEM SHALL use `Parameters<EmptyRequest>` (brace-form empty struct) rather than `Parameters<()>`, so the emitted JSON Schema is `type: "object"` rather than `type: "null"` (regression fix for #120) | must |
 | FR-6 | WHEN the server reports its identity (MCP `initialize` response) THE SYSTEM SHALL override `ServerInfo` via `Implementation::new(CARGO_PKG_NAME, CARGO_PKG_VERSION)` so clients see `tap-mcp-server`'s own name/version, not the underlying `rmcp` framework's build identity | must |
-| FR-7 | WHEN the process receives `Ctrl-C` (or the MCP service's `waiting()` future completes) THE SYSTEM SHALL shut down gracefully via `tokio::select!` between the two futures | must |
+| FR-7 | WHEN the process receives `Ctrl-C` or stdin closes THE SYSTEM SHALL exit, without waiting for a pending read of stdin (`main` shuts the runtime down in the background) | must |
 | FR-8 | WHEN `verify_agent_identity` is invoked THE SYSTEM SHALL report signing-key-loaded status naming the algorithm, a JWKS-generation check, process uptime, and version — as a `HealthReport` (see [[019-observability]]) | must |
 | FR-9 | WHEN `process_payment` is invoked THE SYSTEM SHALL call `process_payment_rate_limited` | must |
-| FR-10 | WHEN `tools/call` carries `"arguments": null` THE SYSTEM SHALL handle it as a call without arguments; `rmcp` is held at `~3.12` for this | must |
+| FR-10 | WHEN a `tools/call` line carries an explicit `null` as `arguments`, `inputResponses` or `requestState` THE SYSTEM SHALL accept the call: a stdin filter in front of the codec replaces the `null` with `{}`, `{}` and `""` respectively, also when the line starts with a byte order mark (`rmcp` `~3.13` rejects these `null`s) | must |
 | FR-11 | THE SYSTEM SHALL NOT log tool arguments at any `RUST_LOG` level ([[019-observability]] FR-6) | must |
 | FR-12 | WHEN `TAP_SIGNING_ALGORITHM` is unset THE SYSTEM SHALL sign with Ed25519; WHEN it is set to anything but `ed25519` or `rsa-pss-sha256`, including empty, THE SYSTEM SHALL reject startup without echoing the value | must |
 | FR-13 | WHEN the algorithm is `rsa-pss-sha256` THE SYSTEM SHALL read `TAP_SIGNING_KEY` as standard base64, on one line, of an unencrypted PKCS#8 DER RSA private key of 2048 to 8192 bits, and SHALL reject startup otherwise | must |
@@ -70,12 +71,14 @@ against, with graceful shutdown on Ctrl-C.
 | FR-15 | WHEN the server starts THE SYSTEM SHALL load the TOML files listed in `TAP_MERCHANT_CONFIGS` (separated like `PATH`; unset or empty means none) and SHALL fail startup if a file does not load, has no `base_url`, or repeats the origin of another file | must |
 | FR-16 | WHEN a merchant tool is called THE SYSTEM SHALL use the configured merchant whose `base_url` has the origin of `merchant_url`, and otherwise the default merchant, so that credentials never go to another origin | must |
 | FR-17 | WHEN a merchant tool is called THE SYSTEM SHALL apply the server-wide rate limit first ([[018-security-hardening]] FR-9) | must |
+| FR-18 | WHEN the server sends a `-32602` (invalid params) error THE SYSTEM SHALL omit its `data`, which can quote client values | must |
+| FR-19 | WHEN MCP initialization fails THE SYSTEM SHALL report a fixed text per failure kind; a transport failure additionally reports the SDK's operation context and the I/O error. The report contains nothing the client sent | must |
 
 ## 4. Non-Functional Requirements
 
 | ID | Category | Requirement |
 |----|----------|-------------|
-| NFR-1 | Transport | MCP is served exclusively over stdio (`rmcp::transport::stdio()`) with JSON-RPC 2.0 framing; no network listener exists in this binary |
+| NFR-1 | Transport | MCP is served exclusively over stdio with JSON-RPC 2.0 framing: `stdio::transport()` puts the stdin filter and the error redaction around `rmcp`'s codec; no network listener exists in this binary |
 | NFR-2 | Configuration | All configuration is environment-variable-based: `TAP_AGENT_ID`, `TAP_AGENT_DIRECTORY`, `TAP_SIGNING_KEY` (required), `TAP_SIGNING_ALGORITHM` (optional, default `ed25519`), `RUST_LOG` (optional, default `info`), `LOG_FORMAT` (optional, default `pretty`), `TAP_MERCHANT_CONFIGS` (optional) |
 | NFR-3 | Testability | Inline `#[cfg(test)]` module in `main.rs` covers config validation (including the loopback/userinfo/port-0/traversal/all-equal-byte-key regressions), algorithm selection and key loading, `get_info` identity, tool-list completeness (regression #121), and empty-request schema shape (regression #120) |
 | NFR-4 | Secrets | `TAP_SIGNING_KEY` is read directly from the process environment by this binary at runtime — this is the one place in the project where a `TAP_*` secret is expected to come from an env var rather than the Zeph vault, since the binary itself has no vault integration; the vault is a development-workflow concern for this repo's own contributors, not a deployment requirement for consumers of the binary |
@@ -89,7 +92,10 @@ against, with graceful shutdown on Ctrl-C.
 | `TAP_AGENT_DIRECTORY` path contains `..` | Startup rejected (regression #149 class) |
 | `TAP_SIGNING_KEY` is 64 hex chars of all `0`s or all `f`s (`ed25519`) | Startup rejected (regression #148 class) |
 | A tool call arrives before `initialize` completes | Handled by the underlying `rmcp` service lifecycle, not this binary's own logic |
-| Ctrl-C arrives while a tool call is in flight | `tokio::select!` races shutdown against the service's `waiting()` future; in-flight call completion behavior is governed by `rmcp`'s own service shutdown semantics, not re-implemented here |
+| Ctrl-C arrives while a tool call is in flight | The server exits without waiting for the call; the client gets no result |
+| A stdin line is longer than 16 MiB | It is passed on unchanged as it arrives, for the codec to reject; the filter never buffers more than the limit |
+| A line is not a `tools/call` object, or repeats one of the three members | It is passed on byte for byte |
+| Reading stdin fails | The error is logged and handled as end of input |
 
 ## 6. Agent Boundaries
 
@@ -109,7 +115,12 @@ against, with graceful shutdown on Ctrl-C.
 
 - `[NEEDS CLARIFICATION: is a network transport (HTTP/SSE per newer MCP spec revisions) planned, given rmcp 3.x's feature set now supports it, or is stdio-only a deliberate, permanent scope boundary for this binary?]`
 
-Open gaps tracked as issues: the `rmcp` upgrade is undecided (#357).
+> [!note]
+> `requestState: null` reaches `rmcp` as `""`, not as an absent member. Neither the
+> server nor `rmcp`'s tool router reads it; a server that adopts input-required
+> retries would have to remove the member instead.
+
+Known limits: an invalid-params error no longer tells the client what failed to parse, and the filter's buffers and `rmcp`'s argument values are not wiped.
 
 ## 8. See Also
 
