@@ -10,7 +10,7 @@ use std::{
 };
 
 use lru::LruCache;
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::error::Category;
 use tracing::instrument;
@@ -205,7 +205,10 @@ async fn execute(
     reject_path_traversal(request.path)?;
 
     let url = crate::mcp::tools::parse_merchant_url(request.merchant_url)?;
-    let auth = request.auth.map(|auth| auth.resolve_for(&url)).transpose()?;
+    let auth = match request.auth {
+        Some(source) => Some(source.resolve_for(&HTTP_CLIENT, &url).await?),
+        None => None,
+    };
 
     // Only a read is safe to repeat: every other request may change merchant state.
     let outcome =
@@ -216,6 +219,13 @@ async fn execute(
         } else {
             send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success).await
         };
+    // A refused token is dropped, not retried: a write must not be repeated.
+    if let (Some(source), Some(header), Err(BridgeError::MerchantStatus { status, .. })) =
+        (request.auth, &auth, &outcome)
+        && *status == StatusCode::UNAUTHORIZED
+    {
+        source.refused(header);
+    }
     // Credential resolution above stays outside: its failures never reached the merchant.
     outcome.map_err(|error| classify_failure(request.method, error))
 }
@@ -402,7 +412,7 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
-    use crate::merchant::AuthConfig;
+    use crate::merchant::{AuthConfig, config::AuthSource};
 
     /// Serves one canned `200` response and returns the raw request it received.
     async fn serve_once() -> (Url, tokio::task::JoinHandle<String>) {
@@ -564,10 +574,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_foreign_merchant_url_gets_neither_credentials_nor_request() {
-        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let source = AuthSource::from(&AuthConfig::Bearer { env_var: "TOKEN".to_owned() });
         let mut foreign = request(TapPayload::Json(Vec::new()));
         foreign.merchant_url = "https://attacker.invalid";
-        foreign.auth = Some(MerchantAuth::new(&config, "https://api.example.com"));
+        foreign.auth = Some(MerchantAuth::new(&source, "https://api.example.com"));
 
         let error = execute_tap_request(&signer(), foreign).await.unwrap_err();
 

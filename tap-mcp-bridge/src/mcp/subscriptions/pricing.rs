@@ -5,6 +5,8 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{BridgeError, Result};
+
 /// Pricing model for a subscription plan.
 ///
 /// Each variant represents a different pricing strategy.
@@ -41,15 +43,21 @@ impl PricingModel {
     /// Returns the minimum price per billing cycle.
     ///
     /// For usage-based models, returns the base/minimum commitment.
-    #[must_use]
-    pub fn minimum_price(&self) -> Decimal {
-        match self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BridgeError::InvalidInput`] if the price of the minimum seats overflows.
+    pub fn minimum_price(&self) -> Result<Decimal> {
+        Ok(match self {
             Self::FlatRate(p) => p.amount,
             Self::Tiered(p) => p.tiers.first().map_or(Decimal::ZERO, |t| t.price),
-            Self::PerSeat(p) => p.price_per_seat * Decimal::from(p.minimum_seats.unwrap_or(1)),
+            Self::PerSeat(p) => p
+                .price_per_seat
+                .checked_mul(Decimal::from(p.minimum_seats.unwrap_or(1)))
+                .ok_or_else(|| BridgeError::InvalidInput("minimum price overflow".to_owned()))?,
             Self::UsageBased(p) => p.minimum_commitment.unwrap_or(Decimal::ZERO),
             Self::Hybrid(p) => p.base_price,
-        }
+        })
     }
 }
 
@@ -212,7 +220,7 @@ mod tests {
     fn test_flat_rate_minimum_price() {
         let pricing =
             PricingModel::FlatRate(FlatRatePrice { amount: Decimal::new(999, 2), setup_fee: None });
-        assert_eq!(pricing.minimum_price(), Decimal::new(999, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(999, 2));
     }
 
     #[test]
@@ -221,7 +229,7 @@ mod tests {
             amount: Decimal::new(1000, 2),
             setup_fee: Some(Decimal::new(500, 2)),
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(1000, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(1000, 2));
     }
 
     // ========================================================================
@@ -232,7 +240,7 @@ mod tests {
     fn test_tiered_minimum_price_empty_tiers() {
         let pricing =
             PricingModel::Tiered(TieredPrice { tiers: vec![], tier_mode: TierMode::Volume });
-        assert_eq!(pricing.minimum_price(), Decimal::ZERO);
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::ZERO);
     }
 
     #[test]
@@ -247,7 +255,7 @@ mod tests {
             }],
             tier_mode: TierMode::Volume,
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(1500, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(1500, 2));
     }
 
     #[test]
@@ -278,7 +286,7 @@ mod tests {
             ],
             tier_mode: TierMode::Graduated,
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(1000, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(1000, 2));
     }
 
     // ========================================================================
@@ -293,7 +301,7 @@ mod tests {
             maximum_seats: None,
             volume_discounts: vec![],
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(2500, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(2500, 2));
     }
 
     #[test]
@@ -304,7 +312,7 @@ mod tests {
             maximum_seats: Some(100),
             volume_discounts: vec![],
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(500, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(500, 2));
     }
 
     #[test]
@@ -315,7 +323,7 @@ mod tests {
             maximum_seats: None,
             volume_discounts: vec![],
         });
-        assert_eq!(pricing.minimum_price(), Decimal::ZERO);
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::ZERO);
     }
 
     // ========================================================================
@@ -335,7 +343,7 @@ mod tests {
             minimum_commitment: Some(Decimal::new(10000, 2)),
             usage_tiers: vec![],
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(10000, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(10000, 2));
     }
 
     #[test]
@@ -351,7 +359,7 @@ mod tests {
             minimum_commitment: None,
             usage_tiers: vec![],
         });
-        assert_eq!(pricing.minimum_price(), Decimal::ZERO);
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::ZERO);
     }
 
     // ========================================================================
@@ -377,7 +385,7 @@ mod tests {
                 bill_immediately: false,
             },
         });
-        assert_eq!(pricing.minimum_price(), Decimal::new(2000, 2));
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::new(2000, 2));
     }
 
     #[test]
@@ -399,7 +407,7 @@ mod tests {
                 bill_immediately: true,
             },
         });
-        assert_eq!(pricing.minimum_price(), Decimal::ZERO);
+        assert_eq!(pricing.minimum_price().unwrap(), Decimal::ZERO);
     }
 
     // ========================================================================

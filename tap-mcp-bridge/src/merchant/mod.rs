@@ -7,6 +7,7 @@ pub mod config;
 pub mod default;
 pub mod endpoint;
 pub mod field_map;
+pub(crate) mod oauth2;
 pub mod subscription_config;
 pub mod subscription_traits;
 pub mod traits;

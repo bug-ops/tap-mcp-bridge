@@ -321,8 +321,8 @@ mod tests {
     use super::*;
     use crate::merchant::DefaultMerchant;
 
-    #[test]
-    fn test_subscription_merchant_exposes_base_auth_config() {
+    #[tokio::test]
+    async fn test_subscription_merchant_exposes_base_auth_config() {
         let base = DefaultMerchant::from_toml(
             "name = \"M\"\nbase_url = \"https://api.example.com\"\n[auth]\ntype = \
              \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"KEY\"\n",
@@ -334,7 +334,10 @@ mod tests {
         let header = merchant
             .auth_config()
             .unwrap()
-            .resolve_for_with(&url, |name| (name == "KEY").then(|| "k".to_owned()))
+            .resolve_for_with(&reqwest::Client::new(), &url, |name| {
+                (name == "KEY").then(|| "k".to_owned())
+            })
+            .await
             .unwrap();
 
         assert_eq!(header.name, "x-api-key");

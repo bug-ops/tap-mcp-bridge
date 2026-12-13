@@ -548,7 +548,7 @@ impl BankAccountData {
 ///
 /// assert_eq!(wallet.wallet_type, "apple_pay");
 /// ```
-#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct DigitalWalletData {
     /// Wallet type (`apple_pay`, `google_pay`, etc.).
     #[zeroize(skip)]
@@ -558,6 +558,16 @@ pub struct DigitalWalletData {
     /// Account holder name.
     #[zeroize(skip)]
     pub account_holder_name: String,
+}
+
+impl std::fmt::Debug for DigitalWalletData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DigitalWalletData")
+            .field("wallet_type", &self.wallet_type)
+            .field("wallet_token", &"***")
+            .field("account_holder_name", &self.account_holder_name)
+            .finish()
+    }
 }
 
 /// Card expiry month, 1 to 12.
@@ -1273,5 +1283,17 @@ mwIDAQAB
             json,
             r#"{"type":"digital_wallet","walletType":"apple_pay","walletToken":"encrypted-wallet-token","accountHolderName":"Bob Smith"}"#
         );
+    }
+
+    #[test]
+    fn test_debug_of_digital_wallet_data_hides_the_token() {
+        let token = uuid::Uuid::new_v4().to_string();
+        let wallet = DigitalWalletData {
+            wallet_type: "apple_pay".to_owned(),
+            wallet_token: token.clone(),
+            account_holder_name: "Bob Smith".to_owned(),
+        };
+
+        assert!(!format!("{wallet:?}").contains(&token));
     }
 }

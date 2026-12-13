@@ -1,6 +1,6 @@
 # Spec 015 — `merchant` Subsystem: Merchant API Abstraction and TOML Configuration
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the merchant auth changes)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch, the merchant auth changes and OAuth2)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -8,7 +8,7 @@
 subsystem-coverage gap against `.claude/rules/continuous-improvement.md` §
 Project Subsystems
 **Source**: `tap-mcp-bridge/src/security/loopback.rs`,
-`tap-mcp-bridge/src/merchant/{mod,traits,default,config,endpoint,field_map,transform,subscription_config,subscription_traits}.rs`,
+`tap-mcp-bridge/src/merchant/{mod,traits,default,config,oauth2,endpoint,field_map,transform,subscription_config,subscription_traits}.rs`,
 `tap-mcp-bridge/examples/merchants/*.toml`
 
 > [!note]
@@ -56,8 +56,8 @@ attack patterns before use.
 | `EndpointResolver` (trait) | Maps logical operations to concrete paths | `products_endpoint`, `product_endpoint`, `cart_endpoint`, `add_to_cart_endpoint`, `update_cart_item_endpoint`, `remove_cart_item_endpoint`, `create_order_endpoint`, `order_endpoint`, `checkout_endpoint` |
 | `FieldMapper` (trait) | Maps standard field names to merchant-specific ones | `map_request_field`, `map_response_field`, `has_custom_mappings` |
 | `MerchantConfig` | Deserialized TOML root | `name, base_url, api_prefix, endpoints, field_mappings, auth: Option<AuthConfig>, pagination` |
-| `AuthConfig` | Tagged enum for auth scheme | `ApiKey{header,env_var} \| Bearer{env_var}` |
-| `MerchantAuth` | Configured credentials bound to `base_url`; only the crate constructs it | resolved per request, secret read from `env_var` |
+| `AuthConfig` | Tagged enum for auth scheme | `ApiKey{header,env_var} \| Bearer{env_var} \| OAuth2ClientCredentials{token_url,client_id,client_secret_env,scope}` (TOML type `oauth2_client_credentials`; `scope` is optional) |
+| `MerchantAuth` | Configured credentials bound to `base_url`; only the crate constructs it | resolved per request: a static secret is read from `env_var`, an OAuth2 token comes from the merchant's token cache (shared by clones of the merchant) |
 | `PaginationStyle` | Tagged enum | `PageBased (default) \| OffsetBased \| CursorBased` |
 | `DefaultMerchant` | Standard-TAP `MerchantApi` implementation | `config: MerchantConfig`, `endpoint_resolver: ConfigurableEndpointResolver`, `field_mapper: ConfigurableFieldMapper` |
 
@@ -71,12 +71,17 @@ attack patterns before use.
 | FR-4 | WHEN a field-mapping name is validated THE SYSTEM SHALL reject empty names, prototype-pollution-shaped names (`__proto__`, `constructor`, `prototype`, `__defineGetter__`, case-insensitively), NUL bytes, and SQL-injection-shaped patterns (`'; drop`, `-- `, `/*`, `*/`) | must |
 | FR-5 | WHEN an auth config env-var name is validated THE SYSTEM SHALL require it start with a letter or underscore and contain only alphanumerics/underscores thereafter; header names SHALL be restricted to the RFC 7230 token subset (alphanumeric, `-`, `_`); an env-var name starting with `TAP_` in any letter case SHALL be rejected, so that a config cannot send the bridge's own secrets to a merchant | must |
 | FR-6 | WHEN a `MerchantApi` implementor's methods run THE SYSTEM SHALL convert between the merchant's native response shape and the standard wire types defined in [[014-mcp-tool-surface]] via `to_standard_*` methods | must |
-| FR-7 | WHEN any tool request is made with a merchant that configures authentication THE SYSTEM SHALL attach the API key header or `Authorization: Bearer` value, marked sensitive | must |
-| FR-8 | WHEN the secret variable is unset or empty, or its value is not a valid header value, THE SYSTEM SHALL fail the request instead of sending it without authentication | must |
-| FR-9 | WHEN a config has `[auth]` THE SYSTEM SHALL require `base_url` and SHALL release the credentials only to a request URL with the same origin, checking the origin before the secret is read | must |
+| FR-7 | WHEN any tool request is made with a merchant that configures authentication THE SYSTEM SHALL attach the API key header, `Authorization: Bearer` value or `Authorization: Bearer` OAuth2 access token, marked sensitive | must |
+| FR-8 | WHEN the secret variable (`env_var` or `client_secret_env`) is unset or empty, or a static credential is not a valid header value, THE SYSTEM SHALL fail the request instead of sending it without authentication | must |
+| FR-9 | WHEN a config has `[auth]` THE SYSTEM SHALL require `base_url` and SHALL release the credentials only to a request URL with the same origin, checking the origin before the secret is read or a token is requested | must |
 | FR-10 | WHEN an API key header name is `Signature`, `Signature-Input`, `Signature-Agent`, `Content-Digest`, `Content-Type`, `Content-Length`, `Host` or `Transfer-Encoding` (any case) THE SYSTEM SHALL reject the config, both at validation and at credential resolution | must |
 | FR-11 | WHEN `DefaultSubscriptionMerchant::auth_config` is called THE SYSTEM SHALL delegate to the base merchant | must |
 | FR-12 | WHEN a merchant response carries a currency THE SYSTEM SHALL parse it as `CurrencyCode` and reject a malformed value | must |
+| FR-13 | WHEN an OAuth2 config is validated THE SYSTEM SHALL require `token_url` to satisfy FR-2 (including its loopback rule), `client_id` to be non-empty printable ASCII, `client_secret_env` to satisfy FR-5, and `scope`, if present, to be space-separated RFC 6749 scope tokens | must |
+| FR-14 | WHEN a token is needed THE SYSTEM SHALL request it with the client-credentials grant (RFC 6749 section 4.4) and HTTP Basic client authentication, without following redirects, with the 30 s client timeout and the 4 MiB response limit, and SHALL accept only a 2xx bearer token response; `expires_in` may be a number or a digit string | must |
+| FR-15 | WHEN callers need a token concurrently THE SYSTEM SHALL send one request and give all of them its token or failure; a token SHALL be cached only when `expires_in > 60` and replaced 60 s before expiry; a failure or uncacheable token SHALL NOT be kept; a cancelled fetch SHALL be taken over by a waiting caller | must |
+| FR-16 | WHEN a merchant answers 401 to a request carrying an OAuth2 token THE SYSTEM SHALL drop that token, unless a newer one has replaced it, and SHALL NOT retry the request | must |
+| FR-17 | WHEN no usable token can be obtained THE SYSTEM SHALL return `BridgeError::TokenEndpoint` with a `TokenFailure` (`Transport`, `Status(NonSuccessStatus)`, `Malformed`, `NotBearer`) that carries no response body and no secret | must |
 
 ## 4. Non-Functional Requirements
 
@@ -97,7 +102,8 @@ attack patterns before use.
 | Auth env-var name is `"9_TOKEN"` (starts with digit) | Rejected — must start with letter or underscore |
 | `[auth]` without `base_url`, or a request URL of another origin | `MerchantConfigError`; the secret is not read |
 | `env_var = "TAP_SIGNING_KEY"` | Rejected at load; the variable is not read |
-| A TOML file declares OAuth2 authentication | Rejected at load; OAuth2 is not supported (#362) |
+| The token endpoint fails, redirects or returns an unusable response | `BridgeError::TokenEndpoint`; the merchant request is not sent (FR-17) |
+| The merchant answers 401 to a request with an OAuth2 token | The `MerchantStatus` error is returned and the token is dropped (FR-16) |
 | A merchant's response omits a field the `FieldMapper` expects | Behavior is implementation-specific per `MerchantApi` impl; `DefaultMerchant`'s conversions are the reference behavior, not enforced generically by the trait |
 
 ## 6. Agent Boundaries
@@ -118,7 +124,7 @@ attack patterns before use.
 
 - `[NEEDS CLARIFICATION: is there a plan to support merchant config sources other than local TOML files (e.g. remote-fetched config), and if so, does the current validate()-on-load pattern need to move to validate-on-every-use?]`
 
-Open gaps tracked as issues: OAuth2 client-credentials authentication is not available (#362).
+Open gaps: OAuth2 client authentication is HTTP Basic only (no `client_secret_post`), and refresh tokens are not used.
 
 ## 8. See Also
 

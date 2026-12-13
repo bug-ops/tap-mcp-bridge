@@ -294,6 +294,9 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         BridgeError::ResponseTooLarge { .. } | BridgeError::AcceptedResponseUnreadable => false,
         // The write may already be in effect
         BridgeError::OutcomeUnknown { .. } => false,
+
+        // A token failure is left to the next call; a currency mismatch repeats identically
+        BridgeError::TokenEndpoint { .. } | BridgeError::CurrencyMismatch { .. } => false,
     }
 }
 

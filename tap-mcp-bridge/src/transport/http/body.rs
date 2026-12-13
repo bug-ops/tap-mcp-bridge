@@ -80,7 +80,7 @@ pub(crate) fn classify_failure(method: HttpMethod, error: BridgeError) -> Bridge
     }
 }
 
-async fn read_bounded(mut response: Response) -> Result<Vec<u8>> {
+pub(crate) async fn read_bounded(mut response: Response) -> Result<Vec<u8>> {
     let too_large = || BridgeError::ResponseTooLarge { limit: MAX_RESPONSE_BODY_BYTES };
     if response
         .content_length()

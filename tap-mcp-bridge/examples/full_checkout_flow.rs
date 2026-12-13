@@ -259,10 +259,10 @@ async fn main() -> Result<()> {
 
     // Step 7: Process payment with encrypted card data
     let payment_method = PaymentMethodParams::Card {
-        card_number: "4111111111111111".to_owned(),
+        card_number: "4111111111111111".into(),
         expiry_month: "12".to_owned(),
         expiry_year: "2027".to_owned(),
-        cvv: "123".to_owned(),
+        cvv: "123".into(),
         cardholder_name: "Alice Johnson".to_owned(),
     };
 

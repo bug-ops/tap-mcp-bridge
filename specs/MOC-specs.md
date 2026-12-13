@@ -57,6 +57,9 @@ RSA-PSS-SHA256 signing (#236, 2026-12-13) updated 009, 012 and 020.
 The merchant auth change of 2026-12-13 updated 014, 015, 018 and 020 (closes
 #350, #351, #352, #353, #356).
 
+The OAuth2, money and payment-secret change of 2026-12-13 updated 012, 014,
+015, 017 and 020 (closes #358, #362, #363).
+
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged
 sufficient; a redundant BRD was not deemed to add value. Likewise, no

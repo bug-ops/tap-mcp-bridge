@@ -46,6 +46,7 @@ against, with graceful shutdown on Ctrl-C.
 | `MerchantRegistry` | Configured merchants keyed by the origin of their `base_url`, plus a default merchant without credentials; owns the server-wide `RateLimiter` | `admit(merchant_url)`, the only way to obtain a merchant |
 | Per-tool request wrapper structs | e.g. `CheckoutRequest`, `BrowseRequest` | derive `Deserialize + JsonSchema`; map into the corresponding `mcp::*Params` type |
 | `ConsumerContextArgs` | Consumer context flattened into the tools that send an ACRO | `add_to_cart`, `update_cart_item`, `create_order` and `process_payment` do not take it |
+| `PaymentMethodRequest` | Describes only the JSON schema of `payment_method` | the server deserializes straight into the library's `PaymentMethodParams`; the `tools/list` schema is unchanged |
 | `EmptyRequest` | Zero-field request marker for parameterless tools | Declared as `struct EmptyRequest {}` (brace form), not a unit struct |
 
 ## 3. Functional Requirements
@@ -108,7 +109,7 @@ against, with graceful shutdown on Ctrl-C.
 
 - `[NEEDS CLARIFICATION: is a network transport (HTTP/SSE per newer MCP spec revisions) planned, given rmcp 3.x's feature set now supports it, or is stdio-only a deliberate, permanent scope boundary for this binary?]`
 
-Open gaps tracked as issues: the `rmcp` upgrade is undecided (#357); payment request types derive `Debug` over card data (#358).
+Open gaps tracked as issues: the `rmcp` upgrade is undecided (#357).
 
 ## 8. See Also
 

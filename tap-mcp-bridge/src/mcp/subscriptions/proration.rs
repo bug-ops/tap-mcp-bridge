@@ -7,7 +7,10 @@ use chrono::{DateTime, Datelike, Duration, Utc};
 use rust_decimal::Decimal;
 
 use super::models::BillingCycle;
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    mcp::models::Money,
+};
 
 /// Calculates prorated credit for unused time in current period.
 ///
@@ -20,7 +23,7 @@ use crate::error::{BridgeError, Result};
 ///
 /// # Returns
 ///
-/// Credit amount for unused time
+/// Credit amount for unused time, in the currency of `current_amount`
 ///
 /// # Errors
 ///
@@ -31,13 +34,13 @@ use crate::error::{BridgeError, Result};
 /// ```
 /// use chrono::Utc;
 /// use rust_decimal::Decimal;
-/// use tap_mcp_bridge::mcp::subscriptions::proration::calculate_credit;
+/// use tap_mcp_bridge::mcp::{models::Money, subscriptions::proration::calculate_credit};
 ///
 /// # fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let period_start = Utc::now();
 /// let period_end = period_start + chrono::Duration::days(30);
 /// let change_date = period_start + chrono::Duration::days(15);
-/// let current_amount = Decimal::new(3000, 2); // $30.00
+/// let current_amount = Money::new(Decimal::new(3000, 2), "USD".parse()?); // $30.00
 ///
 /// let credit = calculate_credit(period_start, period_end, change_date, current_amount)?;
 /// # Ok(())
@@ -47,8 +50,9 @@ pub fn calculate_credit(
     current_period_start: DateTime<Utc>,
     current_period_end: DateTime<Utc>,
     change_date: DateTime<Utc>,
-    current_amount: Decimal,
-) -> Result<Decimal> {
+    current_amount: Money,
+) -> Result<Money> {
+    let (amount, currency) = current_amount.into_parts();
     if change_date < current_period_start || change_date > current_period_end {
         return Err(BridgeError::ProrationError(
             "change_date must be within current billing period".to_owned(),
@@ -59,14 +63,15 @@ pub fn calculate_credit(
     let unused_duration = (current_period_end - change_date).num_seconds();
 
     if total_duration == 0 {
-        return Ok(Decimal::ZERO);
+        return Ok(Money::new(Decimal::ZERO, currency));
     }
 
     let proration_factor = Decimal::from(unused_duration) / Decimal::from(total_duration);
 
-    current_amount
+    let credit = amount
         .checked_mul(proration_factor)
-        .ok_or_else(|| BridgeError::ProrationError("Overflow in credit calculation".into()))
+        .ok_or_else(|| BridgeError::ProrationError("Overflow in credit calculation".into()))?;
+    Ok(Money::new(credit, currency))
 }
 
 /// Calculates prorated charge for new plan/quantity starting mid-cycle.
@@ -89,8 +94,9 @@ pub fn calculate_charge(
     current_period_start: DateTime<Utc>,
     current_period_end: DateTime<Utc>,
     change_date: DateTime<Utc>,
-    new_amount: Decimal,
-) -> Result<Decimal> {
+    new_amount: Money,
+) -> Result<Money> {
+    let (amount, currency) = new_amount.into_parts();
     if change_date < current_period_start || change_date > current_period_end {
         return Err(BridgeError::ProrationError(
             "change_date must be within current billing period".to_owned(),
@@ -101,14 +107,15 @@ pub fn calculate_charge(
     let remaining_duration = (current_period_end - change_date).num_seconds();
 
     if total_duration == 0 {
-        return Ok(Decimal::ZERO);
+        return Ok(Money::new(Decimal::ZERO, currency));
     }
 
     let proration_factor = Decimal::from(remaining_duration) / Decimal::from(total_duration);
 
-    new_amount
+    let charge = amount
         .checked_mul(proration_factor)
-        .ok_or_else(|| BridgeError::ProrationError("Overflow in charge calculation".into()))
+        .ok_or_else(|| BridgeError::ProrationError("Overflow in charge calculation".into()))?;
+    Ok(Money::new(charge, currency))
 }
 
 /// Calculates the next billing date based on billing cycle.
@@ -178,6 +185,10 @@ mod tests {
 
     use super::*;
 
+    fn usd(cents: i64) -> Money {
+        Money::new(Decimal::new(cents, 2), "USD".parse().unwrap())
+    }
+
     // ========================================================================
     // Credit Calculation Tests
     // ========================================================================
@@ -187,11 +198,11 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start + Duration::days(15);
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let credit = calculate_credit(start, end, change, amount).unwrap();
-        assert!(credit > Decimal::new(1400, 2));
-        assert!(credit < Decimal::new(1600, 2));
+        let credit = calculate_credit(start, end, change, amount.clone()).unwrap();
+        assert!(credit.amount() > Decimal::new(1400, 2));
+        assert!(credit.amount() < Decimal::new(1600, 2));
     }
 
     #[test]
@@ -199,10 +210,10 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = end;
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let credit = calculate_credit(start, end, change, amount).unwrap();
-        assert_eq!(credit, Decimal::ZERO);
+        let credit = calculate_credit(start, end, change, amount.clone()).unwrap();
+        assert_eq!(credit.amount(), Decimal::ZERO);
     }
 
     #[test]
@@ -210,9 +221,9 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start;
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let credit = calculate_credit(start, end, change, amount).unwrap();
+        let credit = calculate_credit(start, end, change, amount.clone()).unwrap();
         assert_eq!(credit, amount);
     }
 
@@ -221,9 +232,9 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start - Duration::days(1);
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let result = calculate_credit(start, end, change, amount);
+        let result = calculate_credit(start, end, change, amount.clone());
         assert!(result.is_err());
         assert_matches!(result.unwrap_err(), BridgeError::ProrationError(_));
     }
@@ -233,19 +244,19 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = end + Duration::days(1);
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let result = calculate_credit(start, end, change, amount);
+        let result = calculate_credit(start, end, change, amount.clone());
         assert!(result.is_err());
     }
 
     #[test]
     fn test_calculate_credit_zero_duration_period() {
         let now = Utc::now();
-        let amount = Decimal::new(3000, 2);
+        let amount = usd(3000);
 
-        let credit = calculate_credit(now, now, now, amount).unwrap();
-        assert_eq!(credit, Decimal::ZERO);
+        let credit = calculate_credit(now, now, now, amount.clone()).unwrap();
+        assert_eq!(credit.amount(), Decimal::ZERO);
     }
 
     // ========================================================================
@@ -257,11 +268,11 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start + Duration::days(15);
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let charge = calculate_charge(start, end, change, amount).unwrap();
-        assert!(charge > Decimal::new(2400, 2));
-        assert!(charge < Decimal::new(2600, 2));
+        let charge = calculate_charge(start, end, change, amount.clone()).unwrap();
+        assert!(charge.amount() > Decimal::new(2400, 2));
+        assert!(charge.amount() < Decimal::new(2600, 2));
     }
 
     #[test]
@@ -269,9 +280,9 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start;
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let charge = calculate_charge(start, end, change, amount).unwrap();
+        let charge = calculate_charge(start, end, change, amount.clone()).unwrap();
         assert_eq!(charge, amount);
     }
 
@@ -280,10 +291,10 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = end;
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let charge = calculate_charge(start, end, change, amount).unwrap();
-        assert_eq!(charge, Decimal::ZERO);
+        let charge = calculate_charge(start, end, change, amount.clone()).unwrap();
+        assert_eq!(charge.amount(), Decimal::ZERO);
     }
 
     #[test]
@@ -291,9 +302,9 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = start - Duration::days(1);
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let result = calculate_charge(start, end, change, amount);
+        let result = calculate_charge(start, end, change, amount.clone());
         assert!(result.is_err());
     }
 
@@ -302,19 +313,19 @@ mod tests {
         let start = Utc::now();
         let end = start + Duration::days(30);
         let change = end + Duration::days(1);
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let result = calculate_charge(start, end, change, amount);
+        let result = calculate_charge(start, end, change, amount.clone());
         assert!(result.is_err());
     }
 
     #[test]
     fn test_calculate_charge_zero_duration_period() {
         let now = Utc::now();
-        let amount = Decimal::new(5000, 2);
+        let amount = usd(5000);
 
-        let charge = calculate_charge(now, now, now, amount).unwrap();
-        assert_eq!(charge, Decimal::ZERO);
+        let charge = calculate_charge(now, now, now, amount.clone()).unwrap();
+        assert_eq!(charge.amount(), Decimal::ZERO);
     }
 
     // ========================================================================

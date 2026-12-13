@@ -74,13 +74,13 @@ including replay protection.
 | FR-4 | WHEN `TapVerifier::verify_request` is called with a validly signed request that reuses a nonce already present and unexpired in the nonce cache THE SYSTEM SHALL reject the request with `BridgeError::ReplayAttack` | must |
 | FR-5 | WHEN the nonce cache is at capacity and a new nonce must be recorded THE SYSTEM SHALL reject the request with `BridgeError::ReplayCacheSaturated` rather than evict an unexpired entry to make room (fail-closed; see [[008-replay-cache-lru-eviction]] for the incident this behavior resolves) | must |
 | FR-6 | WHEN `TapSigner::generate_acro` or `generate_apc` is called THE SYSTEM SHALL compute the signature over the canonical JSON of all fields except `signature` itself, and set `kid` to the same RFC 7638 thumbprint used in FR-3 | must |
-| FR-7 | WHEN a `CardData`/`BankAccountData` value is formatted via `{:?}` (`Debug`) THE SYSTEM SHALL redact the PAN/CVV/account/routing numbers, showing at most the last 4 digits | must |
+| FR-7 | WHEN a `CardData`/`BankAccountData`/`DigitalWalletData` value is formatted via `{:?}` (`Debug`) THE SYSTEM SHALL redact the PAN/CVV/account/routing numbers, showing at most the last 4 digits, and the wallet token | must |
 | FR-8 | WHEN a `CardData`/`BankAccountData`/`DigitalWalletData` value is dropped THE SYSTEM SHALL zero the card number and CVV, the account and routing numbers, and the wallet token (`ZeroizeOnDrop` derive; the other fields are skipped) | must |
 | FR-9 | WHEN a TAP request of the `mcp` layer carries an ACRO THE SYSTEM SHALL use one nonce for the ID token `nonce` claim, the ACRO `nonce` and the `Signature-Input` nonce, and a new nonce for every attempt | must |
 | FR-10 | WHEN a TAP request of the `mcp` layer carries an APC THE SYSTEM SHALL use the same nonce for the APC and for the `Signature-Input` | must |
 | FR-11 | WHEN `verify_request` processes a request THE SYSTEM SHALL record the nonce only after the signature has been verified, so that forged requests consume no replay-cache capacity | must |
 | FR-12 | WHEN `created` is later than now plus `CLOCK_SKEW_TOLERANCE_SECS` (60 s), `expires` is earlier than `created`, or `expires` is not representable as a timestamp THE SYSTEM SHALL reject the request with `BridgeError::CryptoError` without panicking | must |
-| FR-13 | WHEN `PaymentMethodParams` is converted to a `PaymentMethod` THE SYSTEM SHALL validate card expiry and bank account type into typed values, reject malformed input without echoing it, and expose no public `Serialize` implementation on payment data | must |
+| FR-13 | WHEN `PaymentMethodParams` is converted to a `PaymentMethod` THE SYSTEM SHALL validate card expiry and bank account type into typed values, reject malformed input without echoing it, and expose no public `Serialize` implementation on payment data. The secret fields of `PaymentMethodParams` are `SecretString`, and a wrong-shaped input yields one fixed message | must |
 | FR-14 | WHEN a request is signed or verified THE SYSTEM SHALL take authority, path and query from a `&RequestTarget` (`TapSigner::sign_request`, `TapVerifier::verify_request`, `RateLimitedSigner::sign_request` and `sign_request_blocking`), so that the signed values are those of a parsed URL | must |
 | FR-15 | WHEN the nonce cache sweeps expired entries THE SYSTEM SHALL visit only the expired ones (a set for the replay lookup and the same nonces ordered by `expires`), and SHALL keep a nonce whose `expires` equals now minus the clock skew tolerance | must |
 | FR-16 | WHEN anything is signed THE SYSTEM SHALL use the algorithm of the signing key and name it in `alg`: `Signature-Input`, `Acro::alg`, `Apc::alg` (`SignatureAlgorithm`) and the ID token header (JWS name) | must |
@@ -123,7 +123,7 @@ including replay protection.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: HTTP signatures, ID tokens, ACRO and APC signatures have no post-quantum option (#348); APC key wrapping is RSA-OAEP-256 only (#347); `PaymentMethodParams` derives `Debug` over card data and is not wiped on every path, and `DigitalWalletData` derives `Debug` over `wallet_token` (#358).
+Open gaps tracked as issues: HTTP signatures, ID tokens, ACRO and APC signatures have no post-quantum option (#348); APC key wrapping is RSA-OAEP-256 only (#347). Plaintext copies of payment values and tokens can remain in MCP argument values and HTTP transport buffers, which the bridge does not wipe.
 
 ## 8. See Also
 
