@@ -19,8 +19,12 @@ use tap_mcp_bridge::{
         CircuitBreaker, CircuitBreakerConfig, CircuitState, RetryPolicy, retry_with_backoff,
     },
     security::{redact_consumer_id, redact_sensitive},
-    tap::{InteractionType, TapSigner, TapVerifier, apc::PaymentMethod},
+    tap::{InteractionType, RequestTarget, TapSigner, TapVerifier, apc::PaymentMethod},
 };
+
+fn target(url: &str) -> RequestTarget {
+    RequestTarget::try_from(&url::Url::parse(url).expect("url")).expect("target")
+}
 
 fn signer() -> TapSigner {
     TapSigner::new(SigningKey::from_bytes(&[7; 32]), "agent-1", "https://agent.example.com")
@@ -91,7 +95,12 @@ fn test_verify_request_invalid_signatures_do_not_consume_replay_cache() {
     let verifier = TapVerifier::new(2);
     let sign = || {
         signer
-            .sign_request("POST", "merchant.com", "/checkout", b"body", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"body",
+                InteractionType::Checkout,
+            )
             .expect("sign")
     };
     let forged = format!("sig1=:{}==:", "A".repeat(86));
@@ -99,8 +108,7 @@ fn test_verify_request_invalid_signatures_do_not_consume_replay_cache() {
         let sig = sign();
         let result = verifier.verify_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"body",
             &forged,
             &sig.signature_input,
@@ -113,8 +121,7 @@ fn test_verify_request_invalid_signatures_do_not_consume_replay_cache() {
     let verify = || {
         verifier.verify_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"body",
             &sig.signature,
             &sig.signature_input,
@@ -269,7 +276,7 @@ fn test_merchant_config_api_key_custom_header_is_accepted() {
 fn test_signature_keyid_matches_jwks_kid() {
     let signer = signer();
     let sig = signer
-        .sign_request("GET", "merchant.com", "/", b"", InteractionType::Browse)
+        .sign_request("GET", &target("https://merchant.com/"), b"", InteractionType::Browse)
         .expect("sign");
     let kid = &signer.generate_jwks().keys[0].kid;
     assert!(sig.signature_input.contains(&format!("keyid=\"{kid}\"")), "{kid}");

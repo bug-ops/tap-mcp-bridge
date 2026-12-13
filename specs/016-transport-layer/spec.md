@@ -1,13 +1,13 @@
 # Spec 016 — `transport` Subsystem: Sealed HTTP Transport Abstraction
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
 **Discovered**: Authored during specs migration cycle, 2026-08-08, closing the
 subsystem-coverage gap against `.claude/rules/continuous-improvement.md` §
 Project Subsystems
-**Source**: `tap-mcp-bridge/src/transport/{mod,config,sealed}.rs`, `transport/http/mod.rs`
+**Source**: `tap-mcp-bridge/src/transport/{mod,config,sealed}.rs`, `transport/http/{mod,body}.rs`
 
 > [!note]
 > Describes existing, tested code.
@@ -47,6 +47,7 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 | `Transport` (trait, sealed) | Uniform async HTTP interface | `get/post/put/delete` (RPITIT futures), `protocol_name() -> &'static str`, `supports_streaming() -> bool` (default `false`) |
 | `RequestContext<'a>` | Per-request parameters | `base_url, path, headers: Vec<(&str,&str)>, content_type: Option<&str>, interaction_type: InteractionType` |
 | `TransportResponse` | Uniform shape of a successful response | `status: u16, body: Vec<u8>, headers: Vec<(String,String)>` |
+| `WriteMethod` | HTTP methods that change merchant state, so that a GET cannot be reported as an unknown write | `Post \| Put \| Delete`; `From<WriteMethod> for HttpMethod`, `TryFrom<HttpMethod>` |
 | `HttpTransport` | The sole current `Transport` implementor | `client: Client, http_version: HttpVersion` |
 | `TransportConfig` | Tagged config enum | `Http(HttpConfig) \| Http2(HttpConfig)` |
 | `HttpConfig` | Tunable client parameters | `pool_max_idle_per_host, timeout_secs, connect_timeout_secs, http_version` |
@@ -59,12 +60,15 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 | FR-1 | THE SYSTEM SHALL prevent any type outside this crate from implementing `Transport`, via a `pub(crate)` sealing trait in `sealed.rs` | must |
 | FR-2 | WHEN `HttpConfig` is validated THE SYSTEM SHALL require `timeout_secs` in `1..=300` and `connect_timeout_secs` in `1..=60`, rejecting values outside those ranges | must |
 | FR-3 | WHEN a URL is validated (`validate_url`) THE SYSTEM SHALL require HTTPS and SHALL reject `localhost`/`127.0.0.1`/`::1`/`[::1]` hosts | must |
-| FR-4 | WHEN a path is sanitized (`sanitize_path`) THE SYSTEM SHALL reject `..` and `//` segments and SHALL require the path to start with `/` | must |
+| FR-4 | WHEN `HttpTransport` receives a path THE SYSTEM SHALL require it to start with `/` and contain no `..` or `//` (`sanitize_path`), and then apply the `request_url` rules (FR-11) | must |
 | FR-5 | WHEN a header name or value is validated (`validate_header`) THE SYSTEM SHALL reject any CR, LF, or NUL byte (CRLF/header injection prevention) | must |
 | FR-6 | WHEN the module-local `DEFAULT_HTTP_CLIENT` singleton is used THE SYSTEM SHALL disable automatic redirect following | must |
 | FR-7 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` with a masked excerpt labelled as untrusted ([[014-mcp-tool-surface]] FR-9) | must |
 | FR-8 | WHEN a response body exceeds 4 MiB THE SYSTEM SHALL fail with `BridgeError::ResponseTooLarge` | must |
 | FR-9 | WHEN reading a 2xx response to a non-GET request fails, including on size, THE SYSTEM SHALL return `BridgeError::AcceptedResponseUnreadable` | must |
+| FR-10 | WHEN `HttpTransport` or the `mcp` executor builds a request THE SYSTEM SHALL compose the URL with the shared `request_url`: the path is appended to the base path with exactly one `/`, an empty path leaves the base URL unchanged, and the returned `Url` is both signed and sent | must |
+| FR-11 | WHEN `request_url` receives a base URL with a query or fragment THE SYSTEM SHALL return `InvalidMerchantUrl`; WHEN the path (the part before `?` or `#`) has a `.` or `..` segment in any `%2e` spelling or with trailing spaces, a backslash or an ASCII control character, or the parsed result leaves the base path, THE SYSTEM SHALL return `InvalidInput` | must |
+| FR-12 | WHEN sending a POST, PUT or DELETE fails with a transport error other than a connect, builder or redirect error, or with a 5xx `MerchantStatus`, THE SYSTEM SHALL return `BridgeError::OutcomeUnknown` (`classify_failure`); GET errors and all other errors are unchanged | must |
 
 ## 4. Non-Functional Requirements
 
@@ -81,6 +85,8 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 | `timeout_secs = 0` or `> 300` | `HttpConfig::validate()` rejects it (`TransportError`) |
 | URL scheme is `http://` | Rejected by `validate_url` |
 | Path is `/cart/../admin` | Rejected by `sanitize_path` |
+| Path is `/cart/%2e%2e/admin` or contains `\` | Rejected by `request_url` (`InvalidInput`) |
+| A POST is dropped after connecting, or times out | `BridgeError::OutcomeUnknown`; a refused connection keeps `HttpError` |
 | Header value contains `\r\n` | Rejected by `validate_header` |
 | A future protocol needs `supports_streaming() == true` | Override the default method on the new implementor; no trait-level change required |
 
@@ -99,6 +105,8 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 - Re-enable redirect following on `DEFAULT_HTTP_CLIENT`
 
 ## 7. Open Questions
+
+Open gaps tracked as issues: a write answered with 3xx is reported as a rejection (#376); request spans and retry warnings record the consumer id and the full query (#378); `HttpTransport` validates the path twice with different rules (#380).
 
 - `[NEEDS CLARIFICATION: should transport::http and mcp::http's parallel HTTP client configurations be unified into a single shared client factory, given they enforce equivalent but independently-maintained security settings? This is a DRY candidate per the arch-audit requirements in .claude/rules/continuous-improvement.md.]`
 

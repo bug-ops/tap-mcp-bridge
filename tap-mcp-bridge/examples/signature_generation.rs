@@ -23,7 +23,8 @@
 use std::env;
 
 use ed25519_dalek::SigningKey;
-use tap_mcp_bridge::tap::{InteractionType, TapSigner};
+use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
+use url::Url;
 
 /// Loads signing key from environment variable.
 ///
@@ -45,6 +46,11 @@ fn load_signing_key() -> Result<SigningKey, Box<dyn std::error::Error>> {
     let mut key_array = [0u8; 32];
     key_array.copy_from_slice(&key_bytes);
     Ok(SigningKey::from_bytes(&key_array))
+}
+
+/// The signed components of the URL a request is sent to.
+fn target(url: &str) -> Result<RequestTarget, Box<dyn std::error::Error>> {
+    Ok(RequestTarget::try_from(&Url::parse(url)?)?)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -72,8 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let signature = signer.sign_request(
         "POST",
-        "merchant.example.com",
-        "/api/checkout",
+        &target("https://merchant.example.com/api/checkout")?,
         request_body,
         InteractionType::Checkout,
     )?;
@@ -94,8 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n4. Generating signature for GET request (browsing)...");
     let signature = signer.sign_request(
         "GET",
-        "merchant.example.com",
-        "/catalog",
+        &target("https://merchant.example.com/catalog")?,
         b"",
         InteractionType::Browse,
     )?;
@@ -110,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("   - @method:        HTTP method (POST, GET, etc.)");
     println!("   - @authority:     Target merchant domain");
     println!("   - @path:          Request path");
+    println!("   - @query:         Request query, ? alone when absent");
     println!("   - content-digest: SHA-256 hash of request body");
     println!();
     println!("   Signature parameters:");
@@ -126,7 +131,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     for (authority, path) in merchants {
-        let sig = signer.sign_request("POST", authority, path, b"{}", InteractionType::Checkout)?;
+        let target = target(&format!("https://{authority}{path}"))?;
+        let sig = signer.sign_request("POST", &target, b"{}", InteractionType::Checkout)?;
         println!("   ✓ Signed request to {}{}", authority, path);
         println!("     Signature preview: {}...", &sig.signature[..30]);
     }

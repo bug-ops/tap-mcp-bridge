@@ -285,6 +285,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use crate::tap::test_target as target;
 
     #[test]
     fn test_jwk_from_verifying_key() {
@@ -314,7 +315,12 @@ mod tests {
 
         // TapSigner::compute_keyid is private, so we verify via signature generation
         let signature = signer
-            .sign_request("POST", "test.com", "/test", b"test", crate::tap::InteractionType::Browse)
+            .sign_request(
+                "POST",
+                &target("https://test.com/test"),
+                b"test",
+                crate::tap::InteractionType::Browse,
+            )
             .expect("signature generation should succeed");
 
         // Extract keyid from signature_input

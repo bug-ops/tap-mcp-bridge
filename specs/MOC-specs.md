@@ -51,6 +51,8 @@ Changes to a spec are recorded as deltas under its `changes/archive/`
 directory. The hardening batch of 2026-12-13 updated 011-020; its open gaps are
 tracked as #347-#368 and listed in the affected specs. The workspace MSRV is
 Rust 1.96.
+The wire/transport change of 2026-12-13 updated 012-014, 016 and 017 (closes
+#349, #354, #355, #360, #368; open follow-ups #376-#380).
 
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged

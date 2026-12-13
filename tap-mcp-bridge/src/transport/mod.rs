@@ -97,6 +97,40 @@ impl From<HttpMethod> for reqwest::Method {
     }
 }
 
+/// HTTP methods that change merchant state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMethod {
+    /// HTTP POST method.
+    Post,
+    /// HTTP PUT method.
+    Put,
+    /// HTTP DELETE method.
+    Delete,
+}
+
+impl From<WriteMethod> for HttpMethod {
+    fn from(method: WriteMethod) -> Self {
+        match method {
+            WriteMethod::Post => Self::Post,
+            WriteMethod::Put => Self::Put,
+            WriteMethod::Delete => Self::Delete,
+        }
+    }
+}
+
+impl TryFrom<HttpMethod> for WriteMethod {
+    type Error = HttpMethod;
+
+    fn try_from(method: HttpMethod) -> std::result::Result<Self, Self::Error> {
+        match method {
+            HttpMethod::Get => Err(method),
+            HttpMethod::Post => Ok(Self::Post),
+            HttpMethod::Put => Ok(Self::Put),
+            HttpMethod::Delete => Ok(Self::Delete),
+        }
+    }
+}
+
 /// Request context for transport operations.
 ///
 /// Contains all parameters needed to execute a TAP-signed request.

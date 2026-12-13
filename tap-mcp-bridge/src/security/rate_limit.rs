@@ -37,10 +37,13 @@
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
 //!     security::{RateLimitConfig, RateLimitedSigner},
-//!     tap::{InteractionType, TapSigner},
+//!     tap::{InteractionType, RequestTarget, TapSigner},
 //! };
+//! use url::Url;
 //!
-//! # async fn example() -> tap_mcp_bridge::error::Result<()> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! let url = Url::parse("https://merchant.com/checkout")?;
+//! let target = RequestTarget::try_from(&url)?;
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
 //!
@@ -50,7 +53,7 @@
 //!
 //! // This will automatically rate limit
 //! let signature = rate_limited_signer
-//!     .sign_request("POST", "merchant.com", "/checkout", b"body", InteractionType::Checkout)
+//!     .sign_request("POST", &target, b"body", InteractionType::Checkout)
 //!     .await?;
 //! # Ok(())
 //! # }
@@ -71,7 +74,7 @@ use tracing::{debug, instrument, warn};
 
 use crate::{
     error::{BridgeError, Result},
-    tap::{InteractionType, TapSigner, signer::TapSignature},
+    tap::{InteractionType, RequestTarget, TapSigner, signer::TapSignature},
 };
 
 /// Configuration for rate limiting.
@@ -419,10 +422,13 @@ impl KeyedRateLimiter {
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     security::{RateLimitConfig, RateLimitedSigner},
-///     tap::{InteractionType, TapSigner},
+///     tap::{InteractionType, RequestTarget, TapSigner},
 /// };
+/// use url::Url;
 ///
-/// # async fn example() -> tap_mcp_bridge::error::Result<()> {
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+/// let url = Url::parse("https://merchant.com/checkout")?;
+/// let target = RequestTarget::try_from(&url)?;
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
 ///
@@ -432,7 +438,7 @@ impl KeyedRateLimiter {
 ///
 /// // Rate-limited signing
 /// let signature = rate_limited
-///     .sign_request("POST", "merchant.com", "/checkout", b"body", InteractionType::Checkout)
+///     .sign_request("POST", &target, b"body", InteractionType::Checkout)
 ///     .await?;
 /// # Ok(())
 /// # }
@@ -481,26 +487,28 @@ impl RateLimitedSigner {
     /// use ed25519_dalek::SigningKey;
     /// use tap_mcp_bridge::{
     ///     security::{RateLimitConfig, RateLimitedSigner},
-    ///     tap::{InteractionType, TapSigner},
+    ///     tap::{InteractionType, RequestTarget, TapSigner},
     /// };
+    /// use url::Url;
     ///
-    /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let url = Url::parse("https://merchant.com/checkout")?;
+    /// let target = RequestTarget::try_from(&url)?;
     /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
     /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
     /// let rate_limited = RateLimitedSigner::new(signer, RateLimitConfig::default());
     ///
     /// let signature = rate_limited
-    ///     .sign_request("POST", "merchant.com", "/checkout", b"body", InteractionType::Checkout)
+    ///     .sign_request("POST", &target, b"body", InteractionType::Checkout)
     ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(skip(self, body), fields(method, authority, path), level = "debug")]
+    #[instrument(skip(self, body, target), level = "debug")]
     pub async fn sign_request(
         &self,
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         body: &[u8],
         interaction_type: InteractionType,
     ) -> Result<TapSignature> {
@@ -510,7 +518,7 @@ impl RateLimitedSigner {
         debug!("Rate limit token acquired, generating signature");
 
         // Generate signature
-        self.signer.sign_request(method, authority, path, body, interaction_type)
+        self.signer.sign_request(method, target, body, interaction_type)
     }
 
     /// Signs an HTTP request, blocking until rate limit allows.
@@ -529,33 +537,29 @@ impl RateLimitedSigner {
     /// use ed25519_dalek::SigningKey;
     /// use tap_mcp_bridge::{
     ///     security::{RateLimitConfig, RateLimitedSigner},
-    ///     tap::{InteractionType, TapSigner},
+    ///     tap::{InteractionType, RequestTarget, TapSigner},
     /// };
+    /// use url::Url;
     ///
-    /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let url = Url::parse("https://merchant.com/checkout")?;
+    /// let target = RequestTarget::try_from(&url)?;
     /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
     /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
     /// let rate_limited = RateLimitedSigner::new(signer, RateLimitConfig::default());
     ///
     /// // This will wait if rate limit exceeded
     /// let signature = rate_limited
-    ///     .sign_request_blocking(
-    ///         "POST",
-    ///         "merchant.com",
-    ///         "/checkout",
-    ///         b"body",
-    ///         InteractionType::Checkout,
-    ///     )
+    ///     .sign_request_blocking("POST", &target, b"body", InteractionType::Checkout)
     ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(skip(self, body), fields(method, authority, path), level = "debug")]
+    #[instrument(skip(self, body, target), level = "debug")]
     pub async fn sign_request_blocking(
         &self,
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         body: &[u8],
         interaction_type: InteractionType,
     ) -> Result<TapSignature> {
@@ -565,7 +569,7 @@ impl RateLimitedSigner {
         debug!("Rate limit token acquired (blocking), generating signature");
 
         // Generate signature
-        self.signer.sign_request(method, authority, path, body, interaction_type)
+        self.signer.sign_request(method, target, body, interaction_type)
     }
 }
 
@@ -578,6 +582,7 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+    use crate::tap::test_target as target;
 
     #[tokio::test]
     async fn test_rate_limiter_allows_requests_within_limit() {
@@ -709,13 +714,23 @@ mod tests {
         // First two requests should succeed
         assert!(
             rate_limited
-                .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
+                .sign_request(
+                    "POST",
+                    &target("https://merchant.com/api"),
+                    b"body",
+                    InteractionType::Checkout
+                )
                 .await
                 .is_ok()
         );
         assert!(
             rate_limited
-                .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
+                .sign_request(
+                    "POST",
+                    &target("https://merchant.com/api"),
+                    b"body",
+                    InteractionType::Checkout
+                )
                 .await
                 .is_ok()
         );
@@ -723,7 +738,12 @@ mod tests {
         // Third should be rate limited
         assert_matches!(
             rate_limited
-                .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
+                .sign_request(
+                    "POST",
+                    &target("https://merchant.com/api"),
+                    b"body",
+                    InteractionType::Checkout
+                )
                 .await,
             Err(BridgeError::RateLimitExceeded)
         );
@@ -743,7 +763,12 @@ mod tests {
         // Consume initial token
         assert!(
             rate_limited
-                .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
+                .sign_request(
+                    "POST",
+                    &target("https://merchant.com/api"),
+                    b"body",
+                    InteractionType::Checkout
+                )
                 .await
                 .is_ok()
         );
@@ -754,8 +779,7 @@ mod tests {
             rate_limited
                 .sign_request_blocking(
                     "POST",
-                    "merchant.com",
-                    "/api",
+                    &target("https://merchant.com/api"),
                     b"body",
                     InteractionType::Checkout
                 )
@@ -861,12 +885,22 @@ mod tests {
 
         // Generate two signatures for same input
         let sig1 = rate_limited
-            .sign_request("POST", "merchant.com", "/api", b"test body", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/api"),
+                b"test body",
+                InteractionType::Checkout,
+            )
             .await
             .unwrap();
 
         let sig2 = rate_limited
-            .sign_request("POST", "merchant.com", "/api", b"test body", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/api"),
+                b"test body",
+                InteractionType::Checkout,
+            )
             .await
             .unwrap();
 

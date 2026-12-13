@@ -1,6 +1,6 @@
 # Spec 017 — `reliability` Subsystem: Retry with Backoff and Circuit Breaker
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -55,13 +55,13 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 | ID | Requirement | Priority |
 |----|------------|----------|
 | FR-1 | WHEN `retry_with_backoff` retries a failed operation THE SYSTEM SHALL compute the delay for attempt N as `initial_delay * backoff_multiplier^(N-1)`, capped at `max_delay` | must |
-| FR-2 | WHEN `retry_with_backoff` (operations returning `BridgeError`) meets a non-retryable error or reaches `max_attempts` THE SYSTEM SHALL return the last error without another attempt | must |
+| FR-2 | WHEN `retry_with_backoff` (operations returning `BridgeError`) meets a non-retryable error or reaches `max_attempts` THE SYSTEM SHALL return the last error without another attempt; WHEN a later attempt yields `CircuitOpen` THE SYSTEM SHALL return the error of the attempt before it | must |
 | FR-3 | WHEN a `CircuitBreaker` in `Closed` state observes `failure_threshold` consecutive failures THE SYSTEM SHALL transition to `Open`; any success in `Closed` SHALL reset the failure count | must |
 | FR-4 | WHEN a `CircuitBreaker` in `Open` state has been open for at least `reset_timeout` THE SYSTEM SHALL transition to `HalfOpen` on the next call attempt | must |
 | FR-5 | WHEN a `CircuitBreaker` in `HalfOpen` state observes `success_threshold` consecutive successes THE SYSTEM SHALL transition to `Closed`; WHEN it observes any failure in `HalfOpen` THE SYSTEM SHALL transition back to `Open` | must |
-| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL treat timeouts, connect failures and 5xx statuses (including `MerchantStatus`) as retryable, and validation, security, configuration, `ResponseTooLarge`, `AcceptedResponseUnreadable` and `CircuitOpen` errors as not retryable. Retryable means transient, not safe to repeat for a state-changing request | must |
+| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL treat timeouts, connect failures, requests dropped before a response and 5xx statuses (including `MerchantStatus`) as retryable, and validation, security, configuration, `ResponseTooLarge`, `AcceptedResponseUnreadable`, `OutcomeUnknown` and `CircuitOpen` errors as not retryable. Retryable means transient, not safe to repeat for a state-changing request | must |
 | FR-7 | WHEN the `mcp` executor sends a GET with an ACRO THE SYSTEM SHALL apply the default `RetryPolicy` (3 attempts, each signed with a new nonce) behind a circuit breaker per merchant origin (at most 1024, least recently used dropped), counting only retryable errors as failures; every other request SHALL be sent once | must |
-| FR-8 | WHEN that breaker is open THE SYSTEM SHALL return `BridgeError::CircuitOpen` without sending | must |
+| FR-8 | WHEN that breaker is open THE SYSTEM SHALL NOT send, and SHALL return `BridgeError::CircuitOpen`, or the error of the previous attempt when the same call already made one (FR-2) | must |
 
 ## 4. Non-Functional Requirements
 
@@ -95,7 +95,7 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: dropped connections are neither retried nor counted by the breaker, and `CircuitOpen` can hide the last error (#354); `is_retryable` reports outcome-unknown failures of state-changing requests as retryable (#355).
+Open gaps tracked as issues: a read whose body is cut off is not retried and counts as a breaker success (#377).
 
 ## 8. See Also
 

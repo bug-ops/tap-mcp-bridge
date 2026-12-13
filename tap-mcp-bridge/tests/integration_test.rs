@@ -20,8 +20,12 @@ use tap_mcp_bridge::{
         products::{get_product_with, get_products_with},
     },
     merchant::{AuthConfig, DefaultMerchant, MerchantConfig},
-    tap::{InteractionType, TapSigner},
+    tap::{InteractionType, RequestTarget, TapSigner},
 };
+
+fn target(url: &str) -> RequestTarget {
+    RequestTarget::try_from(&url::Url::parse(url).expect("url")).expect("target")
+}
 
 #[test]
 fn test_signature_generation_end_to_end() {
@@ -29,7 +33,12 @@ fn test_signature_generation_end_to_end() {
     let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
 
     let signature = signer
-        .sign_request("POST", "merchant.com", "/checkout", b"test body", InteractionType::Checkout)
+        .sign_request(
+            "POST",
+            &target("https://merchant.com/checkout"),
+            b"test body",
+            InteractionType::Checkout,
+        )
         .expect("signature generation should succeed");
 
     assert!(

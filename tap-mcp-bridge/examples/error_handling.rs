@@ -227,6 +227,13 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
             eprintln!("   → Note: This is usually a merchant-side issue");
         }
 
+        // The merchant may have applied the write - never repeat it blindly
+        Err(BridgeError::OutcomeUnknown { method, source }) => {
+            eprintln!("   ✗ Outcome of the {method:?} request is unknown: {source}");
+            eprintln!("   → Fix: Query the merchant for the resource before doing anything else");
+            eprintln!("   → Retry: Do not repeat the request");
+        }
+
         // Security errors
         Err(BridgeError::ReplayAttack) => {
             eprintln!("   ✗ Replay attack detected");

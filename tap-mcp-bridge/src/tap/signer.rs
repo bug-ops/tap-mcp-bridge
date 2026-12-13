@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{BridgeError, Result},
-    tap::{TAP_MAX_VALIDITY_WINDOW_SECS, jwk::Jwk},
+    tap::{RequestTarget, TAP_MAX_VALIDITY_WINDOW_SECS, jwk::Jwk},
 };
 
 /// TAP interaction type determining the signature tag.
@@ -87,33 +87,33 @@ impl TapSigner {
     /// # Examples
     ///
     /// ```
-    /// # use tap_mcp_bridge::tap::{TapSigner, InteractionType};
+    /// # use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
     /// use ed25519_dalek::SigningKey;
-    /// # fn example() -> tap_mcp_bridge::error::Result<()> {
+    /// use url::Url;
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
     /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
     ///
+    /// let url = Url::parse("https://merchant.com/checkout")?;
     /// let signature = signer.sign_request(
     ///     "POST",
-    ///     "merchant.com",
-    ///     "/checkout",
+    ///     &RequestTarget::try_from(&url)?,
     ///     b"request body",
     ///     InteractionType::Checkout,
     /// )?;
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(skip(self, body), fields(method, authority, path, body_len = body.len(), interaction_type = ?interaction_type))]
+    #[instrument(skip(self, body, target), fields(body_len = body.len(), interaction_type = ?interaction_type))]
     pub fn sign_request(
         &self,
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         body: &[u8],
         interaction_type: InteractionType,
     ) -> Result<TapSignature> {
         let nonce = Uuid::new_v4().to_string();
-        self.sign_request_with_nonce(method, authority, path, body, interaction_type, &nonce)
+        self.sign_request_with_nonce(method, target, body, interaction_type, &nonce)
     }
 
     /// Same as [`Self::sign_request`], with a nonce chosen by the caller, so that
@@ -121,8 +121,7 @@ impl TapSigner {
     pub(crate) fn sign_request_with_nonce(
         &self,
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         body: &[u8],
         interaction_type: InteractionType,
         nonce: &str,
@@ -137,19 +136,9 @@ impl TapSigner {
         let expires = created + TAP_MAX_VALIDITY_WINDOW_SECS;
 
         let keyid = self.compute_keyid();
-        let tag = interaction_type.tag();
-
-        let signature_base = Self::build_signature_base(
-            method,
-            authority,
-            path,
-            &content_digest,
-            created,
-            expires,
-            nonce,
-            &keyid,
-            tag,
-        );
+        let params =
+            SignatureParams { created, expires, keyid: &keyid, nonce, tag: interaction_type.tag() };
+        let signature_base = Self::build_signature_base(method, target, &content_digest, params);
 
         let signature = self.signing_key.sign(signature_base.as_bytes());
         let signature_b64 = base64::Engine::encode(
@@ -157,11 +146,7 @@ impl TapSigner {
             signature.to_bytes(),
         );
 
-        let signature_input = format!(
-            "sig1=(\"@method\" \"@authority\" \"@path\" \
-             \"content-digest\");created={created};expires={expires};keyid=\"{keyid}\";alg=\"\
-             ed25519\";nonce=\"{nonce}\";tag=\"{tag}\""
-        );
+        let signature_input = format!("sig1={}", params.render());
 
         Ok(TapSignature {
             signature: format!("sig1=:{signature_b64}:"),
@@ -410,26 +395,40 @@ impl TapSigner {
     ///
     /// This function is `pub(crate)` to allow `TapVerifier` to reconstruct
     /// the signature base for verification without exposing it as a public API.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "RFC 9421 requires all parameters"
-    )]
     #[must_use]
     pub(crate) fn build_signature_base(
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         content_digest: &str,
-        created: u64,
-        expires: u64,
-        nonce: &str,
-        keyid: &str,
-        tag: &str,
+        params: SignatureParams<'_>,
     ) -> String {
         format!(
-            "\"@method\": {method}\n\"@authority\": {authority}\n\"@path\": \
-             {path}\n\"content-digest\": {content_digest}\n\"@signature-params\": (\"@method\" \
-             \"@authority\" \"@path\" \
+            "\"@method\": {method}\n\"@authority\": {authority}\n\"@path\": {path}\n\"@query\": \
+             {query}\n\"content-digest\": {content_digest}\n\"@signature-params\": {params}",
+            authority = target.authority(),
+            path = target.path(),
+            query = target.query(),
+            params = params.render(),
+        )
+    }
+}
+
+/// The `@signature-params` of one signature.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignatureParams<'a> {
+    pub(crate) created: u64,
+    pub(crate) expires: u64,
+    pub(crate) keyid: &'a str,
+    pub(crate) nonce: &'a str,
+    pub(crate) tag: &'a str,
+}
+
+impl SignatureParams<'_> {
+    /// The covered components and parameters, as written in `Signature-Input` and in the base.
+    fn render(self) -> String {
+        let Self { created, expires, keyid, nonce, tag } = self;
+        format!(
+            "(\"@method\" \"@authority\" \"@path\" \"@query\" \
              \"content-digest\");created={created};expires={expires};keyid=\"{keyid}\";alg=\"\
              ed25519\";nonce=\"{nonce}\";tag=\"{tag}\""
         )
@@ -442,6 +441,7 @@ mod tests {
     use signature::Verifier;
 
     use super::*;
+    use crate::tap::test_target as target;
 
     #[test]
     fn test_compute_content_digest() {
@@ -518,62 +518,27 @@ mod tests {
 
     #[test]
     fn test_build_signature_base_format() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let signer = TapSigner::new(signing_key, "test-agent", "https://test.com");
-        let keyid = signer.compute_keyid();
+        let params = SignatureParams { created: 1, expires: 2, keyid: "k", nonce: "n", tag: "t" };
 
         let base = TapSigner::build_signature_base(
             "POST",
-            "merchant.com",
-            "/checkout",
-            "sha-256=:xyz123=:",
-            1_234_567_890,
-            1_234_568_370, // expires = created + 480
-            "test-nonce-uuid",
-            &keyid,
-            "agent-payer-auth",
+            &target("https://merchant.com:8443/checkout?a=1"),
+            "sha-256=:d:",
+            params,
         );
 
-        // Verify RFC 9421 signature base string format with TAP parameters
-        assert!(base.contains("\"@method\": POST"));
-        assert!(base.contains("\"@authority\": merchant.com"));
-        assert!(base.contains("\"@path\": /checkout"));
-        assert!(base.contains("\"content-digest\": sha-256=:xyz123=:"));
-        assert!(base.contains("\"@signature-params\":"));
-        assert!(base.contains("created=1234567890"));
-        assert!(base.contains("expires=1234568370"));
-        assert!(base.contains("nonce=\"test-nonce-uuid\""));
-        assert!(base.contains("tag=\"agent-payer-auth\""));
-        assert!(base.contains("alg=\"ed25519\""));
-    }
-
-    #[test]
-    fn test_build_signature_base_component_order() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let signer = TapSigner::new(signing_key, "test-agent", "https://test.com");
-        let keyid = signer.compute_keyid();
-
-        let base = TapSigner::build_signature_base(
-            "POST",
-            "merchant.com",
-            "/checkout",
-            "sha-256=:xyz=:",
-            1_234_567_890,
-            1_234_568_370,
-            "test-nonce",
-            &keyid,
-            "agent-payer-auth",
-        );
-
-        // Verify component order matches RFC 9421 requirements
-        let method_pos = base.find("\"@method\"").unwrap();
-        let authority_pos = base.find("\"@authority\"").unwrap();
-        let path_pos = base.find("\"@path\"").unwrap();
-        let digest_pos = base.find("\"content-digest\"").unwrap();
-
-        assert!(method_pos < authority_pos);
-        assert!(authority_pos < path_pos);
-        assert!(path_pos < digest_pos);
+        let expected = [
+            r#""@method": POST"#,
+            r#""@authority": merchant.com:8443"#,
+            r#""@path": /checkout"#,
+            r#""@query": ?a=1"#,
+            r#""content-digest": sha-256=:d:"#,
+            concat!(
+                r#""@signature-params": ("@method" "@authority" "@path" "@query" "content-digest")"#,
+                r#";created=1;expires=2;keyid="k";alg="ed25519";nonce="n";tag="t""#,
+            ),
+        ];
+        assert_eq!(base, expected.join("\n"));
     }
 
     #[test]
@@ -583,8 +548,7 @@ mod tests {
 
         let result = signer.sign_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test body",
             InteractionType::Checkout,
         );
@@ -606,8 +570,7 @@ mod tests {
 
         let result = signer.sign_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test body",
             InteractionType::Checkout,
         );
@@ -635,11 +598,10 @@ mod tests {
         let signer = TapSigner::new(signing_key, "test-agent", "https://test.com");
 
         let method = "POST";
-        let authority = "merchant.com";
-        let path = "/checkout";
+        let target = target("https://merchant.com/checkout");
         let body = b"test body";
 
-        let result = signer.sign_request(method, authority, path, body, InteractionType::Checkout);
+        let result = signer.sign_request(method, &target, body, InteractionType::Checkout);
         assert!(result.is_ok());
 
         let tap_sig = result.unwrap();
@@ -676,17 +638,10 @@ mod tests {
         let nonce = &tap_sig.nonce;
         let keyid = signer.compute_keyid();
 
-        let signature_base = TapSigner::build_signature_base(
-            method,
-            authority,
-            path,
-            &content_digest,
-            created,
-            expires,
-            nonce,
-            &keyid,
-            "agent-payer-auth",
-        );
+        let params =
+            SignatureParams { created, expires, keyid: &keyid, nonce, tag: "agent-payer-auth" };
+        let signature_base =
+            TapSigner::build_signature_base(method, &target, &content_digest, params);
 
         // Verify signature
         let signature =
@@ -706,8 +661,7 @@ mod tests {
         let sig1 = signer
             .sign_request(
                 "POST",
-                "merchant.com",
-                "/checkout",
+                &target("https://merchant.com/checkout"),
                 b"test body",
                 InteractionType::Checkout,
             )
@@ -715,8 +669,7 @@ mod tests {
         let sig2 = signer
             .sign_request(
                 "POST",
-                "merchant.com",
-                "/checkout",
+                &target("https://merchant.com/checkout"),
                 b"test body",
                 InteractionType::Checkout,
             )
@@ -742,8 +695,7 @@ mod tests {
 
         let result = signer.sign_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test body",
             InteractionType::Checkout,
         );
@@ -756,6 +708,7 @@ mod tests {
         assert!(sig.signature_input.contains("\"@method\""));
         assert!(sig.signature_input.contains("\"@authority\""));
         assert!(sig.signature_input.contains("\"@path\""));
+        assert!(sig.signature_input.contains("\"@query\""));
         assert!(sig.signature_input.contains("\"content-digest\""));
         assert!(sig.signature_input.contains(");created="));
         assert!(sig.signature_input.contains(";expires="));
@@ -796,7 +749,12 @@ mod tests {
 
         // Generate signature to get keyid
         let signature = signer
-            .sign_request("POST", "test.com", "/test", b"test", InteractionType::Browse)
+            .sign_request(
+                "POST",
+                &target("https://test.com/test"),
+                b"test",
+                InteractionType::Browse,
+            )
             .expect("signature generation should succeed");
 
         // Extract keyid from signature_input
@@ -818,13 +776,28 @@ mod tests {
         let signer = TapSigner::new(signing_key, "test-agent", "https://test.com");
 
         let sig1 = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"body1", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"body1",
+                InteractionType::Checkout,
+            )
             .unwrap();
         let sig2 = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"body2", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"body2",
+                InteractionType::Checkout,
+            )
             .unwrap();
         let sig3 = signer
-            .sign_request("GET", "merchant.com", "/checkout", b"body1", InteractionType::Browse)
+            .sign_request(
+                "GET",
+                &target("https://merchant.com/checkout"),
+                b"body1",
+                InteractionType::Browse,
+            )
             .unwrap();
 
         // Different bodies should produce different signatures
@@ -877,7 +850,12 @@ mod tests {
 
         // Generate HTTP signature
         let signature = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
 
         // Generate ID token with same nonce
@@ -932,7 +910,12 @@ mod tests {
 
         // Generate HTTP signature to get keyid
         let signature = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
 
         // Extract keyid from signature_input
@@ -964,7 +947,12 @@ mod tests {
 
         // Generate HTTP signature with nonce
         let signature = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
 
         // Generate ID token with same nonce
@@ -993,7 +981,13 @@ mod tests {
         let signer =
             TapSigner::new(SigningKey::from_bytes(&[7u8; 32]), "agent", "https://a.example");
         let signature = signer
-            .sign_request_with_nonce("GET", "m.example", "/p", b"", InteractionType::Browse, "n-1")
+            .sign_request_with_nonce(
+                "GET",
+                &target("https://m.example/p"),
+                b"",
+                InteractionType::Browse,
+                "n-1",
+            )
             .unwrap();
         assert_eq!(signature.nonce, "n-1");
         assert!(signature.signature_input.contains("nonce=\"n-1\""));

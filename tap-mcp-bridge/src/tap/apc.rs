@@ -66,7 +66,7 @@
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use crate::tap::jwe::RsaPublicKey;
 use crate::{
@@ -381,17 +381,20 @@ impl PaymentMethod {
 /// assert_eq!(card.last_four(), "1111");
 /// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
 /// ```
-#[derive(Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct CardData {
     /// Card number (PAN).
     pub number: String,
     /// Expiry month (01-12).
+    #[zeroize(skip)]
     pub exp_month: ExpiryMonth,
     /// Expiry year (2-digit or 4-digit).
+    #[zeroize(skip)]
     pub exp_year: ExpiryYear,
     /// Card verification value (CVV/CVC).
     pub cvv: String,
     /// Cardholder name as printed on card.
+    #[zeroize(skip)]
     pub cardholder_name: String,
 }
 
@@ -474,14 +477,6 @@ impl CardData {
     }
 }
 
-impl Drop for CardData {
-    fn drop(&mut self) {
-        // Zeroize sensitive fields on drop (PCI-DSS requirement)
-        self.number.zeroize();
-        self.cvv.zeroize();
-    }
-}
-
 /// Bank account payment data (ACH).
 ///
 /// Contains bank account details for ACH payments.
@@ -501,15 +496,17 @@ impl Drop for CardData {
 ///
 /// assert_eq!(account.last_four(), "7890");
 /// ```
-#[derive(Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct BankAccountData {
     /// Bank account number.
     pub account_number: String,
     /// Bank routing number (ABA).
     pub routing_number: String,
     /// Account type (checking or savings).
+    #[zeroize(skip)]
     pub account_type: AccountType,
     /// Account holder name.
+    #[zeroize(skip)]
     pub account_holder_name: String,
 }
 
@@ -532,14 +529,6 @@ impl BankAccountData {
     }
 }
 
-impl Drop for BankAccountData {
-    fn drop(&mut self) {
-        // Zeroize sensitive fields on drop
-        self.account_number.zeroize();
-        self.routing_number.zeroize();
-    }
-}
-
 /// Digital wallet payment data.
 ///
 /// Contains wallet token for digital wallet payments (Apple Pay, Google Pay, etc.).
@@ -557,21 +546,16 @@ impl Drop for BankAccountData {
 ///
 /// assert_eq!(wallet.wallet_type, "apple_pay");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
 pub struct DigitalWalletData {
     /// Wallet type (`apple_pay`, `google_pay`, etc.).
+    #[zeroize(skip)]
     pub wallet_type: String,
     /// Encrypted wallet token.
     pub wallet_token: String,
     /// Account holder name.
+    #[zeroize(skip)]
     pub account_holder_name: String,
-}
-
-impl Drop for DigitalWalletData {
-    fn drop(&mut self) {
-        // Zeroize sensitive fields on drop
-        self.wallet_token.zeroize();
-    }
 }
 
 /// Card expiry month, 1 to 12.
@@ -800,6 +784,36 @@ impl<'a> From<&'a PaymentMethod> for PaymentMethodWire<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_zeroize_wipes_the_secret_fields() {
+        let mut card = CardData {
+            number: "4111111111111111".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "27".parse().unwrap(),
+            cvv: "123".to_owned(),
+            cardholder_name: "J".to_owned(),
+        };
+        let mut account = BankAccountData {
+            account_number: "1234567890".to_owned(),
+            routing_number: "021000021".to_owned(),
+            account_type: AccountType::Checking,
+            account_holder_name: "J".to_owned(),
+        };
+        let mut wallet = DigitalWalletData {
+            wallet_type: "apple_pay".to_owned(),
+            wallet_token: "token".to_owned(),
+            account_holder_name: "J".to_owned(),
+        };
+
+        card.zeroize();
+        account.zeroize();
+        wallet.zeroize();
+
+        assert_eq!((card.number.as_str(), card.cvv.as_str()), ("", ""));
+        assert_eq!((account.account_number.as_str(), account.routing_number.as_str()), ("", ""));
+        assert_eq!(wallet.wallet_token, "");
+    }
 
     // Helper struct for test verification
     #[derive(Serialize)]

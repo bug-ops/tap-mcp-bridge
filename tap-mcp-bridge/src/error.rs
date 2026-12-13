@@ -26,6 +26,8 @@
 
 use thiserror::Error;
 
+use crate::transport::WriteMethod;
+
 /// Result type alias for bridge operations.
 ///
 /// This is a convenience type that uses [`BridgeError`] as the error type.
@@ -44,6 +46,8 @@ pub type Result<T> = std::result::Result<T, BridgeError>;
 /// # Error Recovery
 ///
 /// - **Transient errors** ([`HttpError`](Self::HttpError)): Retry with exponential backoff
+/// - **Unknown write outcome** ([`OutcomeUnknown`](Self::OutcomeUnknown)): Do not retry; ask the
+///   merchant for the state of the resource first
 /// - **Validation errors** ([`InvalidMerchantUrl`](Self::InvalidMerchantUrl)): Fix input and retry
 /// - **Cryptographic errors** ([`SignatureError`](Self::SignatureError),
 ///   [`CryptoError`](Self::CryptoError)): Check key configuration
@@ -391,6 +395,25 @@ pub enum BridgeError {
          read; do not retry the request"
     )]
     AcceptedResponseUnreadable,
+
+    /// A state-changing request failed in a way that leaves its effect unknown.
+    ///
+    /// The request may have reached the merchant: it was dropped or timed out after connecting, or
+    /// was answered with a server error.
+    ///
+    /// # Recovery
+    ///
+    /// Do not repeat the request. Ask the merchant for the state of the resource first.
+    #[error(
+        "the outcome of the {} request is unknown, do not retry it: {source}",
+        crate::transport::HttpMethod::from(*.method).as_str()
+    )]
+    OutcomeUnknown {
+        /// Method of the request.
+        method: WriteMethod,
+        /// Failure that hid the outcome.
+        source: Box<BridgeError>,
+    },
 }
 
 #[cfg(test)]

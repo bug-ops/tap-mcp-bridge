@@ -42,7 +42,7 @@ toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
-zeroize.workspace = true
+zeroize = { workspace = true, features = ["derive"] }
 
 # Dev dependencies are sorted alphabetically.
 [dev-dependencies]
