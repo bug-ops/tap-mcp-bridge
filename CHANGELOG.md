@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- All GitHub Actions are pinned to full commit SHAs (#PR)
+- All GitHub Actions are pinned to full commit SHAs (#375)
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
 - Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331) (#370)
 - Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257) (#370)
@@ -74,8 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- `cargo deny` bans `ring`, which has no post-quantum support (#PR)
-- The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#PR)
+- `cargo deny` bans `ring`, which has no post-quantum support (#375)
+- The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#375)
 
 ## [0.3.3] - 2026-07-29
 
