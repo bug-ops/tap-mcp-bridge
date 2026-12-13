@@ -9,17 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Cart, product, variant, order and item id parameters are validated types, plan ids are validated by every tool, and endpoint resolver signatures take them (#TBD)
-- Merchant `api_prefix`, endpoints, field mappings and pagination, ignored before, now change the requests; `merchant_url` must not repeat the prefix (#TBD)
-- `EndpointResolver` requires `catalog_endpoint`, and `EndpointConfig` has a new `catalog` field (#TBD)
-- Endpoint resolvers return paths with `api_prefix`, and `ConfigurableEndpointResolver::new` takes `&MerchantConfig` (#TBD)
-- Subscription tools require `SubscriptionMerchantApi`; subscription response field tables map merchant names to standard names (#TBD)
-- `RequestTransformer`, `ResponseTransformer`, `Operation`, `ProductQueryParams`, `PlanQueryParams` and `BridgeError::TransformationError` are removed (#TBD)
-- Merchant configurations with invalid `api_prefix`, endpoint templates or field mappings are rejected (#TBD)
-- `UsageSummary` and `ProrationPreview` hold one `currency` and `Decimal` amounts (#TBD)
-- A write answered with 3xx returns `BridgeError::OutcomeUnknown` (#TBD)
-- `HttpTransport` path errors are `InvalidInput`, query values may contain `..` and `//`, and `HttpError` no longer carries the URL (#TBD)
-- `tap-mcp-server` rejects unknown command line arguments (#TBD)
+- Cart, product, variant, order and item id parameters are validated types, plan ids are validated by every tool, and endpoint resolver signatures take them (#406)
+- Merchant `api_prefix`, endpoints, field mappings and pagination, ignored before, now change the requests; `merchant_url` must not repeat the prefix (#406)
+- `EndpointResolver` requires `catalog_endpoint`, and `EndpointConfig` has a new `catalog` field (#406)
+- Endpoint resolvers return paths with `api_prefix`, and `ConfigurableEndpointResolver::new` takes `&MerchantConfig` (#406)
+- Subscription tools require `SubscriptionMerchantApi`; subscription response field tables map merchant names to standard names (#406)
+- `RequestTransformer`, `ResponseTransformer`, `Operation`, `ProductQueryParams`, `PlanQueryParams` and `BridgeError::TransformationError` are removed (#406)
+- Merchant configurations with invalid `api_prefix`, endpoint templates or field mappings are rejected (#406)
+- `UsageSummary` and `ProrationPreview` hold one `currency` and `Decimal` amounts (#406)
+- A write answered with 3xx returns `BridgeError::OutcomeUnknown` (#406)
+- `HttpTransport` path errors are `InvalidInput`, query values may contain `..` and `//`, and `HttpError` no longer carries the URL (#406)
+- `tap-mcp-server` rejects unknown command line arguments (#406)
 - `PricingModel::minimum_price` returns `Result<Decimal>` (#394)
 - `calculate_credit` and `calculate_charge` take and return `Money` (#394)
 - `AuthConfig::OAuth2ClientCredentials` and new `BridgeError` variants break exhaustive matches (#394)
@@ -48,9 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `tap-mcp-server --print-jwks` prints the public JWKS of the signing key (#TBD)
-- `catalog` merchant endpoint and `MerchantApi::pagination` (#TBD)
-- `SubscriptionMerchantApi` can be implemented outside the crate (#TBD)
+- `tap-mcp-server --print-jwks` prints the public JWKS of the signing key (#406)
+- `catalog` merchant endpoint and `MerchantApi::pagination` (#406)
+- `SubscriptionMerchantApi` can be implemented outside the crate (#406)
 - `oauth2_client_credentials` merchant authentication with token caching (#394)
 - `Money`, `SubscriptionPlan::minimum_price`, `BridgeError::TokenEndpoint` with `TokenFailure` and `NonSuccessStatus`, and `BridgeError::CurrencyMismatch` (#394)
 - `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS` and rate limits merchant tools (#391)
@@ -60,13 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Tools apply merchant endpoint overrides, `api_prefix`, field mappings, pagination and subscription settings (#TBD)
-- OAuth2 token responses and `payment_method` given as JSON arrays are rejected (#TBD)
-- Reads with a truncated body are retried and count against the circuit breaker (#TBD)
-- Error excerpts mask echoed request body values, and spans and retry warnings omit the query and redact the consumer id (#TBD)
-- The rate limiter no longer drops fractions of a refill, and a zero rate no longer panics `acquire_blocking` (#TBD)
-- An RSA signing key with bytes outside its PKCS#8 structure is rejected (#TBD)
-- CI checks MSRV and publishes with the requested toolchain, checkouts keep no token, and the root Docker image is patched and scanned (#TBD)
+- Tools apply merchant endpoint overrides, `api_prefix`, field mappings, pagination and subscription settings (#406)
+- OAuth2 token responses and `payment_method` given as JSON arrays are rejected (#406)
+- Reads with a truncated body are retried and count against the circuit breaker (#406)
+- Error excerpts mask echoed request body values, and spans and retry warnings omit the query and redact the consumer id (#406)
+- The rate limiter no longer drops fractions of a refill, and a zero rate no longer panics `acquire_blocking` (#406)
+- An RSA signing key with bytes outside its PKCS#8 structure is rejected (#406)
+- CI checks MSRV and publishes with the requested toolchain, checkouts keep no token, and the root Docker image is patched and scanned (#406)
 - `tools/call` with null `arguments`, `inputResponses` or `requestState` is accepted (#396)
 - Ctrl+C ends `tap-mcp-server` while stdin is open (#396)
 - Payment argument errors and `DigitalWalletData` debug output no longer show payment values (#394)
