@@ -12,7 +12,9 @@ pub mod subscription_traits;
 pub mod traits;
 pub mod transform;
 
-pub use config::{AuthConfig, EndpointConfig, FieldMappingConfig, MerchantConfig, PaginationStyle};
+pub use config::{
+    AuthConfig, EndpointConfig, FieldMappingConfig, MerchantAuth, MerchantConfig, PaginationStyle,
+};
 pub use default::DefaultMerchant;
 pub use endpoint::{ConfigurableEndpointResolver, DefaultEndpointResolver};
 pub use field_map::{ConfigurableFieldMapper, IdentityFieldMapper};

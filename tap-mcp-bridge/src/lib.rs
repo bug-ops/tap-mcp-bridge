@@ -220,8 +220,8 @@
 //! - ✅ Agentic Payment Container (APC)
 //!
 //! **Production Features**:
-//! - ✅ Retry with exponential backoff for bodiless `GET` requests (`reliability`); requests that
-//!   may change merchant state are sent once
+//! - ✅ Retry with exponential backoff for `GET` requests (`reliability`); requests that may change
+//!   merchant state are sent once
 //! - ✅ Circuit breaker per merchant origin for those `GET` requests (`reliability`)
 //! - Metrics: `tap-mcp-server` does not collect or expose Prometheus metrics yet
 //! - ✅ Token bucket rate limiting (`security::rate_limit`)

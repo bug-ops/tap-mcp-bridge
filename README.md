@@ -161,7 +161,7 @@ let transport = HttpTransport::with_config(&config)?;
 
 ### Production Features
 
-- **Retry with backoff** — Exponential backoff with jitter for transient failures of bodiless `GET` requests; requests that may change merchant state are sent once
+- **Retry with backoff** — Exponential backoff for transient failures of bodiless `GET` requests; requests that may change merchant state are sent once
 - **Circuit breaker** — Per-merchant-origin protection for those `GET` requests
 - **Rate limiting** — Token bucket algorithm for request throttling
 - **Audit logging** — Structured security events with sensitive data redaction
@@ -240,6 +240,8 @@ type = "api_key"
 header = "X-API-Key"
 env_var = "MERCHANT_API_KEY"  # type = "bearer" needs only env_var
 ```
+
+The `[auth]` credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
 
 ### Transport Configuration (TOML)
 

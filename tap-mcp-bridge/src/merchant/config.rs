@@ -99,6 +99,9 @@ impl MerchantConfig {
         // Validate auth configuration
         if let Some(ref auth) = self.auth {
             auth.validate()?;
+            if self.base_url.is_empty() {
+                return Err(BridgeError::MerchantConfigError(NO_BASE_URL.to_owned()));
+            }
         }
 
         Ok(())
@@ -382,6 +385,47 @@ pub(crate) fn validate_field_name(context: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+const NO_BASE_URL: &str = "merchant credentials require a base_url";
+const ORIGIN_MISMATCH: &str =
+    "merchant_url does not match the merchant's configured base_url; credentials not sent";
+
+/// A merchant's credentials, bound to the origin they were configured for.
+///
+/// The merchant URL of a request comes from the caller, so credentials are only released to a URL
+/// with the same origin as the configured `base_url`.
+#[derive(Debug, Clone, Copy)]
+pub struct MerchantAuth<'a> {
+    config: &'a AuthConfig,
+    base_url: &'a str,
+}
+
+impl<'a> MerchantAuth<'a> {
+    pub(crate) fn new(config: &'a AuthConfig, base_url: &'a str) -> Self {
+        Self { config, base_url }
+    }
+
+    /// Builds the credential header for a request to `url` from the process environment.
+    pub(crate) fn resolve_for(self, url: &Url) -> Result<AuthHeader> {
+        self.resolve_for_with(url, |name| std::env::var(name).ok())
+    }
+
+    /// Like [`resolve_for`](Self::resolve_for), reading the secret through `lookup`.
+    ///
+    /// The origin is checked first, so the secret is not even read for a foreign URL.
+    pub(crate) fn resolve_for_with<F>(self, url: &Url, lookup: F) -> Result<AuthHeader>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if self.base_url.is_empty() {
+            return Err(BridgeError::MerchantConfigError(NO_BASE_URL.to_owned()));
+        }
+        if !Url::parse(self.base_url).is_ok_and(|base| base.origin() == url.origin()) {
+            return Err(BridgeError::MerchantConfigError(ORIGIN_MISMATCH.to_owned()));
+        }
+        self.config.resolve_with(lookup)
+    }
+}
+
 /// Authentication configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -436,11 +480,6 @@ impl AuthConfig {
         Ok(())
     }
 
-    /// Reads the credential from the process environment.
-    pub(crate) fn resolve(&self) -> Result<AuthHeader> {
-        self.resolve_with(|name| std::env::var(name).ok())
-    }
-
     /// Builds the header from the secret returned by `lookup`.
     ///
     /// Fails when the secret is missing or empty, so that a request is never
@@ -449,6 +488,8 @@ impl AuthConfig {
     where
         F: Fn(&str) -> Option<String>,
     {
+        // Configurations built in code skip `MerchantConfig::validate`.
+        self.validate()?;
         let (Self::ApiKey { env_var, .. } | Self::Bearer { env_var }) = self;
         let secret = lookup(env_var).filter(|secret| !secret.is_empty()).ok_or_else(|| {
             BridgeError::MerchantConfigError(format!("environment variable {env_var} is not set"))
@@ -1172,6 +1213,60 @@ mod tests {
         let result = config_with_field_request_key("").validate();
         assert!(result.is_err(), "empty field name should be rejected");
         assert!(result.unwrap_err().to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn test_resolve_for_releases_credentials_only_to_the_base_url_origin() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let auth = MerchantAuth::new(&config, "https://api.example.com/v1");
+        let resolve = |url: &str| {
+            auth.resolve_for_with(&Url::parse(url).unwrap(), |_| Some("s3cr3t".to_owned()))
+        };
+
+        for same in ["https://api.example.com", "https://API.example.com:443/other"] {
+            assert!(resolve(same).is_ok(), "{same}");
+        }
+        for foreign in [
+            "https://attacker.example",
+            "https://api.example.com.attacker.example",
+            "https://sub.api.example.com",
+            "https://api.example.com:8443",
+            "http://api.example.com",
+        ] {
+            let error = resolve(foreign).unwrap_err().to_string();
+            assert!(error.contains(ORIGIN_MISMATCH), "{foreign}: {error}");
+            assert!(!error.contains("attacker") && !error.contains("s3cr3t"), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_resolve_for_without_usable_base_url_does_not_read_the_secret() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let url = Url::parse("https://api.example.com").unwrap();
+
+        for base_url in ["", "not a url", "data:text/plain,x"] {
+            let result = MerchantAuth::new(&config, base_url)
+                .resolve_for_with(&url, |_| unreachable!("secret read for {base_url}"));
+            assert!(result.is_err(), "{base_url}");
+        }
+    }
+
+    #[test]
+    fn test_auth_requires_base_url() {
+        let config = MerchantConfig {
+            auth: Some(AuthConfig::Bearer { env_var: "TOKEN".to_owned() }),
+            ..Default::default()
+        };
+
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains(NO_BASE_URL), "{error}");
+    }
+
+    #[test]
+    fn test_resolve_with_rejects_reserved_header_of_unvalidated_config() {
+        let auth = AuthConfig::ApiKey { header: "Signature".to_owned(), env_var: "KEY".to_owned() };
+
+        assert!(auth.resolve_with(|_| Some("k".to_owned())).is_err());
     }
 
     #[test]

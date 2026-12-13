@@ -181,7 +181,7 @@ impl MerchantApi for DefaultSubscriptionMerchant {
         self.base.field_mapper()
     }
 
-    fn auth_config(&self) -> Option<&crate::merchant::AuthConfig> {
+    fn auth_config(&self) -> Option<crate::merchant::MerchantAuth<'_>> {
         self.base.auth_config()
     }
 
@@ -330,11 +330,14 @@ mod tests {
         .unwrap();
         let merchant = DefaultSubscriptionMerchant::new(base);
 
-        std::assert_matches!(
-            merchant.auth_config(),
-            Some(crate::merchant::AuthConfig::ApiKey { header, env_var })
-                if header == "X-Api-Key" && env_var == "KEY"
-        );
+        let url = url::Url::parse("https://api.example.com").unwrap();
+        let header = merchant
+            .auth_config()
+            .unwrap()
+            .resolve_for_with(&url, |name| (name == "KEY").then(|| "k".to_owned()))
+            .unwrap();
+
+        assert_eq!(header.name, "x-api-key");
     }
 
     // ========================================================================

@@ -48,8 +48,9 @@ pub trait MerchantApi: Send + Sync {
 
     /// Returns the credentials the bridge must attach to requests for this merchant.
     ///
-    /// `None` means the merchant needs no authentication beyond TAP signatures.
-    fn auth_config(&self) -> Option<&crate::merchant::config::AuthConfig> {
+    /// `None` means the merchant needs no authentication beyond TAP signatures. The credentials
+    /// are only sent to a request URL with the origin of the merchant's configured `base_url`.
+    fn auth_config(&self) -> Option<crate::merchant::MerchantAuth<'_>> {
         None
     }
 

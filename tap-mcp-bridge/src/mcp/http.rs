@@ -18,13 +18,13 @@ use url::Url;
 pub use crate::transport::HttpMethod;
 use crate::{
     error::{BridgeError, Result},
-    merchant::config::{AuthConfig, AuthHeader},
+    merchant::config::{AuthHeader, MerchantAuth},
     reliability::{
         CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, RetryPolicy, is_retryable,
         retry_with_backoff,
     },
     tap::{InteractionType, TapSigner, acro::ContextualData},
-    transport::http::body::read_response,
+    transport::http::body::{ExcerptPolicy, read_response},
 };
 
 /// Maximum length for search parameters (defense in depth).
@@ -180,7 +180,7 @@ pub(crate) struct TapRequest<'a> {
     pub(crate) interaction_type: InteractionType,
     pub(crate) payload: TapPayload,
     /// Merchant credentials to attach, if the merchant requires any.
-    pub(crate) auth: Option<&'a AuthConfig>,
+    pub(crate) auth: Option<MerchantAuth<'a>>,
 }
 
 /// Signs `request`, sends it and returns the response body.
@@ -206,9 +206,9 @@ pub(crate) async fn execute_tap_request(
     reject_path_traversal(request.path)?;
 
     let url = crate::mcp::tools::parse_merchant_url(request.merchant_url)?;
-    let auth = request.auth.map(AuthConfig::resolve).transpose()?;
+    let auth = request.auth.map(|auth| auth.resolve_for(&url)).transpose()?;
 
-    // Only a bodiless read is safe to repeat: every other request may change merchant state.
+    // Only a read is safe to repeat: every other request may change merchant state.
     if matches!((request.method, &request.payload), (HttpMethod::Get, TapPayload::Acro(_))) {
         let policy = RetryPolicy::default();
         send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), &policy).await
@@ -301,7 +301,12 @@ async fn send_attempt(
     }
 
     let response = builder.body(body).send().await?;
-    read_response(response).await
+    let excerpt = if auth.is_some() {
+        ExcerptPolicy::Withhold
+    } else {
+        ExcerptPolicy::Include
+    };
+    read_response(response, excerpt).await
 }
 
 /// Builds a URL path with properly encoded query parameters.
@@ -353,6 +358,7 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+    use crate::merchant::AuthConfig;
 
     /// Serves one canned `200` response and returns the raw request it received.
     async fn serve_once() -> (Url, tokio::task::JoinHandle<String>) {
@@ -491,6 +497,58 @@ mod tests {
                     .unwrap_err();
             assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn test_foreign_merchant_url_gets_neither_credentials_nor_request() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let mut foreign = request(TapPayload::Json(Vec::new()));
+        foreign.merchant_url = "https://attacker.invalid";
+        foreign.auth = Some(MerchantAuth::new(&config, "https://api.example.com"));
+
+        let error = execute_tap_request(&signer(), foreign).await.unwrap_err();
+
+        std::assert_matches!(error, BridgeError::MerchantConfigError(message)
+            if message.contains("does not match"));
+    }
+
+    #[tokio::test]
+    async fn test_error_body_is_withheld_when_credentials_were_sent() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let n = socket.read(&mut head).await.unwrap();
+            let echo = &head[..n];
+            let status =
+                format!("HTTP/1.1 400 X\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n");
+            socket.write_all(status.as_bytes()).await.unwrap();
+            socket.write_all(echo).await.unwrap();
+            String::from_utf8_lossy(echo).into_owned()
+        });
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let header = config.resolve_with(|_| Some("s3cr3t".to_owned())).unwrap();
+
+        let error = send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(TapPayload::Json(Vec::new())),
+            Some(&header),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        assert!(server.await.unwrap().contains("s3cr3t"));
+        assert!(error.contains("400") && error.contains("excerpt withheld"), "{error}");
+        assert!(!error.contains("s3cr3t"), "{error}");
     }
 
     #[test]

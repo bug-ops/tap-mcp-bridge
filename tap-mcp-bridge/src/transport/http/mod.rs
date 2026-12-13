@@ -11,6 +11,7 @@ use reqwest::Client;
 use tracing::instrument;
 use url::Url;
 
+use self::body::ExcerptPolicy;
 use super::config::{HttpConfig, HttpVersion};
 use crate::{
     error::{BridgeError, Result},
@@ -269,7 +270,7 @@ impl HttpTransport {
             .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
             .collect();
 
-        let response_body = body::read_response(response).await?;
+        let response_body = body::read_response(response, ExcerptPolicy::Include).await?;
 
         Ok(TransportResponse { status, body: response_body, headers })
     }

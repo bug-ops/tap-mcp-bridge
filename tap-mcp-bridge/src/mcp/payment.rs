@@ -3,10 +3,11 @@
 //! This module provides secure payment processing with APC (Agentic Payment Container)
 //! encryption and TAP authentication.
 
-use std::{num::NonZeroUsize, sync::LazyLock};
+use std::{mem, num::NonZeroUsize, sync::LazyLock};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
+use zeroize::Zeroizing;
 
 use crate::{
     error::{BridgeError, Result},
@@ -88,24 +89,36 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
                 expiry_year,
                 cvv,
                 cardholder_name,
-            } => Self::Card(CardData {
-                number: card_number,
-                exp_month: expiry_month.try_into()?,
-                exp_year: expiry_year.try_into()?,
-                cvv,
-                cardholder_name,
-            }),
+            } => {
+                // Wiped if the expiry is rejected, before `CardData` can take ownership
+                let mut number = Zeroizing::new(card_number);
+                let mut cvv = Zeroizing::new(cvv);
+                let exp_month = expiry_month.try_into()?;
+                let exp_year = expiry_year.try_into()?;
+                Self::Card(CardData {
+                    number: mem::take(&mut *number),
+                    exp_month,
+                    exp_year,
+                    cvv: mem::take(&mut *cvv),
+                    cardholder_name,
+                })
+            }
             PaymentMethodParams::BankAccount {
                 account_number,
                 routing_number,
                 account_type,
                 account_holder_name,
-            } => Self::BankAccount(BankAccountData {
-                account_number,
-                routing_number,
-                account_type: account_type.try_into()?,
-                account_holder_name,
-            }),
+            } => {
+                let mut account_number = Zeroizing::new(account_number);
+                let mut routing_number = Zeroizing::new(routing_number);
+                let account_type = account_type.try_into()?;
+                Self::BankAccount(BankAccountData {
+                    account_number: mem::take(&mut *account_number),
+                    routing_number: mem::take(&mut *routing_number),
+                    account_type,
+                    account_holder_name,
+                })
+            }
             PaymentMethodParams::DigitalWallet {
                 wallet_type,
                 wallet_token,
@@ -319,6 +332,8 @@ pub async fn process_payment_rate_limited(
     signer: &TapSigner,
     params: ProcessPaymentParams,
 ) -> Result<PaymentResult> {
+    // Before the limiter, which keeps one entry per distinct id.
+    crate::mcp::tools::validate_consumer_id(&params.consumer_id)?;
     PAYMENT_RATE_LIMITER.acquire(&params.consumer_id).await?;
 
     info!("rate limit passed, processing payment");
@@ -651,6 +666,34 @@ mod tests {
                 unreachable!("expected Card variant");
             };
             assert_eq!(data.exp_year.as_str(), year);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_invalid_consumer_id_never_reaches_the_rate_limiter() {
+        let signer = TapSigner::new(
+            ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
+            "agent-1",
+            "https://agent.example.com",
+        );
+        let params = || ProcessPaymentParams {
+            merchant_url: "https://merchant.example.com".to_owned(),
+            consumer_id: "x".repeat(65),
+            order_id: "order-1".to_owned(),
+            payment_method: PaymentMethodParams::DigitalWallet {
+                wallet_type: "apple_pay".to_owned(),
+                wallet_token: "token".to_owned(),
+                account_holder_name: "J".to_owned(),
+            },
+            merchant_public_key_pem: String::new(),
+        };
+
+        // One more than the burst: a limited id would end in `RateLimitExceeded`.
+        for _ in 0..4 {
+            assert_matches!(
+                process_payment_rate_limited(&signer, params()).await,
+                Err(BridgeError::InvalidConsumerId(_))
+            );
         }
     }
 

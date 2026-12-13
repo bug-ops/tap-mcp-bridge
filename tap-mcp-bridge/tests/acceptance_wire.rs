@@ -4,6 +4,7 @@
 //! test re-runs itself in a child process that has the variable.
 
 use std::{
+    assert_matches,
     collections::HashSet,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use tap_mcp_bridge::{
     BridgeError, DefaultMerchant,
     mcp::{self, cart, orders, payment, products, subscriptions::tools as subs},
+    merchant::{AuthConfig, MerchantConfig},
     tap::TapSigner,
 };
 
@@ -418,7 +420,7 @@ fn test_process_payment_invalid_expiry_month_fails_before_sending() {
             let error = payment::process_payment(&signer(), params(&merchant.url, true, &extra))
                 .await
                 .expect_err("invalid month");
-            assert!(matches!(error, BridgeError::InvalidInput(_)), "{month}: {error:?}");
+            assert_matches!(error, BridgeError::InvalidInput(_), "{month}: {error:?}");
             assert!(merchant.requests().is_empty(), "{month}");
         }
     });
@@ -480,6 +482,21 @@ fn test_response_under_size_limit_is_accepted() {
     }
     let merchant = Merchant::start(|_| reply(200, padded_cart(3 * 1024 * 1024)));
     block_on(get_cart(&merchant.url)).expect("3 MiB response");
+}
+
+#[test]
+fn test_response_of_exactly_the_size_limit_is_accepted() {
+    if !in_child(&[]) {
+        return;
+    }
+    for chunked in [false, true] {
+        let merchant = Merchant::start(move |_| Reply {
+            status: 200,
+            body: padded_cart(4 * 1024 * 1024),
+            chunked,
+        });
+        block_on(get_cart(&merchant.url)).expect("exactly 4 MiB");
+    }
 }
 
 #[test]
@@ -556,50 +573,114 @@ fn test_persistently_failing_merchant_opens_circuit() {
         drop(get_cart(&merchant.url).await);
         let before = merchant.requests().len();
         let error = get_cart(&merchant.url).await.expect_err("open circuit");
-        assert!(matches!(error, BridgeError::CircuitOpen), "{error:?}");
+        assert_matches!(error, BridgeError::CircuitOpen, "{error:?}");
         assert_eq!(merchant.requests().len(), before);
     });
 }
 
 // #232
 
-async fn get_products_with_auth(auth: &str, url: &str) -> bool {
-    let merchant = DefaultMerchant::from_toml(&format!(
-        "name = \"M\"\nbase_url = \"https://api.example.com\"\n[auth]\n{auth}"
-    ))
-    .expect("merchant config");
-    let list =
-        products::get_products_with(&signer(), &merchant, params(url, true, &json!({}))).await;
-    drop(list);
-    let single = products::get_product_with(
-        &signer(),
-        &merchant,
-        params(url, true, &json!({"product_id": "p1"})),
-    )
-    .await;
-    single.is_err()
-}
-
+const SECRET: &str = "tok-acceptance-9f8e7d";
 const BEARER: &str = "type = \"bearer\"\nenv_var = \"TAP_ACCEPTANCE_SECRET\"\n";
 const API_KEY: &str =
     "type = \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"TAP_ACCEPTANCE_SECRET\"\n";
 
+fn auth_configs() -> [(AuthConfig, &'static str, String); 2] {
+    let env_var = "TAP_ACCEPTANCE_SECRET".to_owned();
+    [
+        (
+            AuthConfig::Bearer { env_var: env_var.clone() },
+            "authorization",
+            format!("Bearer {SECRET}"),
+        ),
+        (
+            AuthConfig::ApiKey { header: "X-Api-Key".to_owned(), env_var },
+            "x-api-key",
+            SECRET.to_owned(),
+        ),
+    ]
+}
+
+/// Builds a merchant whose configured origin is the loopback mock.
+///
+/// `with_config` skips validation, which is the only way to configure a plain HTTP loopback
+/// `base_url`. If `with_config` starts validating, these cases move to an in-crate test.
+fn loopback_merchant(url: &str, auth: AuthConfig) -> DefaultMerchant {
+    DefaultMerchant::with_config(MerchantConfig {
+        name: "M".to_owned(),
+        base_url: url.to_owned(),
+        auth: Some(auth),
+        ..MerchantConfig::default()
+    })
+}
+
+async fn call_products(merchant: &DefaultMerchant, url: &str) -> [BridgeError; 2] {
+    let signer = signer();
+    let list = products::get_products_with(&signer, merchant, params(url, true, &json!({}))).await;
+    let single = products::get_product_with(
+        &signer,
+        merchant,
+        params(url, true, &json!({"product_id": "p1"})),
+    )
+    .await;
+    [list.expect_err("list"), single.expect_err("single")]
+}
+
 #[test]
-fn test_configured_auth_is_attached_to_product_requests() {
-    if !in_child(&[("TAP_ACCEPTANCE_SECRET", "s3cr3t")]) {
+fn test_auth_is_not_sent_outside_the_configured_origin() {
+    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
         return;
     }
     block_on(async {
-        for (auth, header, value) in
-            [(BEARER, "authorization", "Bearer s3cr3t"), (API_KEY, "x-api-key", "s3cr3t")]
-        {
+        for auth in [BEARER, API_KEY] {
+            let merchant = DefaultMerchant::from_toml(&format!(
+                "name = \"M\"\nbase_url = \"https://api.example.com\"\n[auth]\n{auth}"
+            ))
+            .expect("merchant config");
             let server = Merchant::ok();
-            get_products_with_auth(auth, &server.url).await;
-            let requests = server.requests();
-            assert_eq!(requests.len(), 2);
-            for request in requests {
-                assert_eq!(request.header(header), Some(value), "{header}");
+            for error in call_products(&merchant, &server.url).await {
+                assert_matches!(error, BridgeError::MerchantConfigError(_), "{error:?}");
+                assert!(!error.to_string().contains(SECRET), "{error}");
             }
+            assert!(server.requests().is_empty());
+        }
+    });
+}
+
+#[test]
+fn test_configured_auth_is_attached_to_product_requests() {
+    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
+        return;
+    }
+    block_on(async {
+        for (auth, header, value) in auth_configs() {
+            let server = Merchant::ok();
+            drop(call_products(&loopback_merchant(&server.url, auth), &server.url).await);
+            let requests = server.requests();
+            assert_eq!(requests.len(), 2, "{header}");
+            for request in requests {
+                assert_eq!(request.header(header), Some(value.as_str()), "{header}");
+            }
+        }
+    });
+}
+
+#[test]
+fn test_merchant_echoing_the_secret_does_not_leak_it_through_errors() {
+    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
+        return;
+    }
+    block_on(async {
+        for (auth, header, value) in auth_configs() {
+            let echo = format!("rejected {header}: {value} (token {SECRET})");
+            let server = Merchant::start(move |_| reply(401, echo.clone()));
+            let merchant = loopback_merchant(&server.url, auth);
+            for error in call_products(&merchant, &server.url).await {
+                assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
+                assert!(!error.to_string().contains(SECRET), "{error}");
+                assert!(!format!("{error:?}").contains(SECRET), "{error:?}");
+            }
+            assert_eq!(server.requests().len(), 2);
         }
     });
 }
@@ -610,10 +691,13 @@ fn test_missing_auth_secret_fails_closed_without_sending() {
         return;
     }
     block_on(async {
-        for auth in [BEARER, API_KEY] {
+        for (auth, header, _) in auth_configs() {
             let server = Merchant::ok();
-            get_products_with_auth(auth, &server.url).await;
-            assert!(server.requests().is_empty());
+            let merchant = loopback_merchant(&server.url, auth);
+            for error in call_products(&merchant, &server.url).await {
+                assert_matches!(error, BridgeError::MerchantConfigError(_), "{error:?}");
+            }
+            assert!(server.requests().is_empty(), "{header}");
         }
     });
 }

@@ -1,6 +1,7 @@
 //! Acceptance tests for public library behaviour that needs no new API.
 
 use std::{
+    assert_matches,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
@@ -105,7 +106,7 @@ fn test_verify_request_invalid_signatures_do_not_consume_replay_cache() {
             &sig.signature_input,
             &key,
         );
-        assert!(matches!(result, Err(BridgeError::CryptoError(_))), "{result:?}");
+        assert_matches!(result, Err(BridgeError::CryptoError(_)), "{result:?}");
     }
 
     let sig = sign();
@@ -121,7 +122,7 @@ fn test_verify_request_invalid_signatures_do_not_consume_replay_cache() {
         )
     };
     verify().expect("legitimate request after forged ones");
-    assert!(matches!(verify(), Err(BridgeError::ReplayAttack)));
+    assert_matches!(verify(), Err(BridgeError::ReplayAttack));
 }
 
 // #251 L1
@@ -163,7 +164,7 @@ fn test_retry_with_backoff_permanent_error_runs_once() {
             async { Err(BridgeError::InvalidInput("permanent".to_owned())) }
         })
         .await;
-        assert!(matches!(result, Err(BridgeError::InvalidInput(_))));
+        assert_matches!(result, Err(BridgeError::InvalidInput(_)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     });
 }
@@ -252,7 +253,7 @@ fn test_merchant_config_api_key_reserved_header_is_rejected() {
     ] {
         let result =
             merchant(&format!("type = \"api_key\"\nheader = \"{header}\"\nenv_var = \"K\"\n"));
-        assert!(matches!(result, Err(BridgeError::MerchantConfigError(_))), "{header}");
+        assert_matches!(result, Err(BridgeError::MerchantConfigError(_)), "{header}");
     }
 }
 

@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -195,11 +195,14 @@ impl TapVerifier {
             .map_err(|e| BridgeError::CryptoError(format!("System time error: {e}")))?
             .as_secs();
 
+        // `expires` is unauthenticated input at this point, so all arithmetic on it is checked
+        let expires_at = UNIX_EPOCH
+            .checked_add(Duration::from_secs(expires))
+            .ok_or_else(|| BridgeError::CryptoError("Invalid expires timestamp".to_owned()))?;
+
         // Allow grace period for clock skew per RFC 9421 Section 2.3
-        if now > expires + CLOCK_SKEW_TOLERANCE_SECS {
-            return Err(BridgeError::RequestTooOld(
-                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(expires),
-            ));
+        if now > expires.saturating_add(CLOCK_SKEW_TOLERANCE_SECS) {
+            return Err(BridgeError::RequestTooOld(expires_at));
         }
 
         // TAP requires maximum 8-minute validity window
@@ -478,6 +481,30 @@ mod tests {
             Err(BridgeError::ReplayCacheSaturated),
             "saturated cache must reject fresh requests, got {result:?}"
         );
+    }
+
+    #[test]
+    fn test_unrepresentable_expires_is_rejected_without_panic() {
+        let verifying_key = SigningKey::from_bytes(&[0u8; 32]).verifying_key();
+        let verifier = TapVerifier::new(1);
+        let signature = format!("sig1=:{}==:", "A".repeat(86));
+        let input = format!(
+            "sig1=(\"@method\");created={};expires={};nonce=\"n\";tag=\"t\";keyid=\"k\"",
+            u64::MAX - 1,
+            u64::MAX
+        );
+
+        let result = verifier.verify_request(
+            "POST",
+            "merchant.com",
+            "/checkout",
+            b"test",
+            &signature,
+            &input,
+            &verifying_key,
+        );
+
+        assert_matches!(result, Err(BridgeError::CryptoError(_)));
     }
 
     /// Once an entry's signature would itself fail timestamp validation, the

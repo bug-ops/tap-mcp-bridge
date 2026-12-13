@@ -14,6 +14,16 @@ const EXCERPT_SOURCE_BYTES: usize = 1024;
 /// Longest excerpt carried by [`BridgeError::MerchantStatus`].
 const MAX_EXCERPT_BYTES: usize = 512;
 
+/// Whether an error response may be quoted in the error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExcerptPolicy {
+    Include,
+    /// The request carried merchant credentials, which the merchant may echo back.
+    Withhold,
+}
+
+const WITHHELD_EXCERPT: &str = "excerpt withheld: request carried merchant credentials";
+
 /// Returns the body of a successful response.
 ///
 /// # Errors
@@ -21,10 +31,16 @@ const MAX_EXCERPT_BYTES: usize = 512;
 /// Returns [`BridgeError::MerchantStatus`] for a non-success status,
 /// [`BridgeError::ResponseTooLarge`] for a body over [`MAX_RESPONSE_BODY_BYTES`], or
 /// [`BridgeError::HttpError`] if reading fails.
-pub(crate) async fn read_response(mut response: Response) -> Result<Vec<u8>> {
+pub(crate) async fn read_response(
+    mut response: Response,
+    policy: ExcerptPolicy,
+) -> Result<Vec<u8>> {
     let status = response.status();
     if !status.is_success() {
-        let excerpt = read_excerpt(response).await;
+        let excerpt = match policy {
+            ExcerptPolicy::Include => read_excerpt(response).await,
+            ExcerptPolicy::Withhold => WITHHELD_EXCERPT.to_owned(),
+        };
         return Err(BridgeError::MerchantStatus { status, excerpt });
     }
 

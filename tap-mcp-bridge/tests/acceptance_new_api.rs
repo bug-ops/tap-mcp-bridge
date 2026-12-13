@@ -1,6 +1,7 @@
 //! Acceptance tests for API declared by the plan that does not exist yet (W0 stubs).
 
 use std::{
+    assert_matches,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
@@ -62,8 +63,8 @@ fn test_expiry_and_account_type_keep_accepted_text() {
     for year in ["", "7", "027", "20270", "2a", "+27"] {
         assert!(year.parse::<ExpiryYear>().is_err(), "{year}");
     }
-    assert!(matches!("checking".parse(), Ok(AccountType::Checking)));
-    assert!(matches!("savings".parse(), Ok(AccountType::Savings)));
+    assert_matches!("checking".parse(), Ok(AccountType::Checking));
+    assert_matches!("savings".parse(), Ok(AccountType::Savings));
     for bad in ["", "Checking", "current"] {
         assert!(bad.parse::<AccountType>().is_err(), "{bad}");
     }
@@ -82,7 +83,7 @@ fn test_try_from_payment_params_rejects_invalid_values_without_echo() {
     {
         let params: PaymentMethodParams = serde_json::from_value(params).expect("params");
         let error = PaymentMethod::try_from(params).expect_err("invalid value");
-        assert!(matches!(error, BridgeError::InvalidInput(_)), "{error:?}");
+        assert_matches!(error, BridgeError::InvalidInput(_), "{error:?}");
         assert!(!error.to_string().contains(secret), "{error}");
     }
 }
@@ -113,7 +114,7 @@ async fn test_retry_with_backoff_server_error_uses_all_attempts() {
         async { Err(status_error(503)) }
     })
     .await;
-    assert!(matches!(result, Err(BridgeError::MerchantStatus { .. })));
+    assert_matches!(result, Err(BridgeError::MerchantStatus { .. }));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 

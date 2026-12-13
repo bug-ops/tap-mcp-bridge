@@ -8,8 +8,8 @@ use crate::{
     error::{BridgeError, Result},
     mcp::models,
     merchant::{
-        AuthConfig, ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver,
-        FieldMapper, MerchantApi, MerchantConfig,
+        ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver, FieldMapper,
+        MerchantApi, MerchantAuth, MerchantConfig,
     },
 };
 
@@ -91,8 +91,9 @@ impl MerchantApi for DefaultMerchant {
         &self.field_mapper
     }
 
-    fn auth_config(&self) -> Option<&AuthConfig> {
-        self.config.auth.as_ref()
+    fn auth_config(&self) -> Option<MerchantAuth<'_>> {
+        let auth = self.config.auth.as_ref()?;
+        Some(MerchantAuth::new(auth, &self.config.base_url))
     }
 
     // Conversion is identity for default merchant

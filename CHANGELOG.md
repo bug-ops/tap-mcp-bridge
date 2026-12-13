@@ -17,13 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232)
 - `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251)
 
+- `MerchantApi::auth_config` returns `MerchantAuth`; `[auth]` requires `base_url`, credentials go only to its origin, and errors of authenticated requests carry no merchant excerpt (#232)
+
 ### Added
 
 - Critical path benchmarks and `cargo make mutants` (#246, #249)
 
 ### Fixed
 
-- `TapVerifier` records a nonce only after the signature is verified (#231)
+- `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231)
 - ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires
 - Merchant API key and Bearer auth are sent with product requests (#232)
 - The `process_payment` MCP tool is rate limited (#250)
