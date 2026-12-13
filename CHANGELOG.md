@@ -46,8 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `tools/call` with null `arguments`, `inputResponses` or `requestState` is accepted (#PR)
-- Ctrl+C ends `tap-mcp-server` while stdin is open (#PR)
+- `tools/call` with null `arguments`, `inputResponses` or `requestState` is accepted (#396)
+- Ctrl+C ends `tap-mcp-server` while stdin is open (#396)
 - Payment argument errors and `DigitalWalletData` debug output no longer show payment values (#394)
 - Concurrent calls are no longer rate limited while tokens remain (#391)
 - Merchant configuration errors no longer echo a malformed `env_var` value (#391)
@@ -73,9 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `rmcp` upgraded to 3.13 (#PR)
-- Lint suppressions use `#[expect]`; `allow_attributes` is linted (#PR)
-- `docs/MCP_INTEGRATION.md` rewritten from the server tool surface (#PR)
+- `rmcp` upgraded to 3.13 (#396)
+- Lint suppressions use `#[expect]`; `allow_attributes` is linted (#396)
+- `docs/MCP_INTEGRATION.md` rewritten from the server tool surface (#396)
 - Merchant credentials are attached to every tool request, only to the configured origin; `TAP_ALLOW_LOOPBACK=1` also applies to merchant config validation (#391)
 - The minimum `aws-lc-rs` version is 1.19 (#388)
 - The replay cache sweep visits only expired nonces (#383)
@@ -99,7 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Lints
 
-- `unsafe_code` is `deny` at the workspace level; no `unsafe` block remains in either crate (#PR)
+- `unsafe_code` is `deny` at the workspace level; no `unsafe` block remains in either crate (#396)
 
 #### Dependencies
 
@@ -108,8 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- A failed MCP initialization no longer prints the client message (#PR)
-- MCP invalid-params errors no longer carry `data`, which quoted client values (#PR)
+- A failed MCP initialization no longer prints the client message (#396)
+- MCP invalid-params errors no longer carry `data`, which quoted client values (#396)
 - Request paths with encoded dot segments or backslashes are rejected (#383)
 - `cargo deny` bans `ring`, which has no post-quantum support (#375)
 - The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#375)
