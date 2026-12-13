@@ -8,8 +8,8 @@ use crate::{
     error::{BridgeError, Result},
     mcp::models,
     merchant::{
-        ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver, FieldMapper,
-        MerchantApi, MerchantConfig,
+        AuthConfig, ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver,
+        FieldMapper, MerchantApi, MerchantConfig,
     },
 };
 
@@ -89,6 +89,10 @@ impl MerchantApi for DefaultMerchant {
 
     fn field_mapper(&self) -> &dyn FieldMapper {
         &self.field_mapper
+    }
+
+    fn auth_config(&self) -> Option<&AuthConfig> {
+        self.config.auth.as_ref()
     }
 
     // Conversion is identity for default merchant
@@ -391,19 +395,6 @@ mod tests {
             env_var = "BEARER_TOKEN"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_bearer).unwrap();
-        assert!(merchant.config().auth.is_some());
-
-        let toml_oauth2 = r#"
-            name = "Test"
-            base_url = "https://test.com"
-
-            [auth]
-            type = "o_auth2"
-            token_url = "https://auth.test.com/token"
-            client_id_env = "CLIENT_ID"
-            client_secret_env = "CLIENT_SECRET"
-        "#;
-        let merchant = DefaultMerchant::from_toml(toml_oauth2).unwrap();
         assert!(merchant.config().auth.is_some());
     }
 

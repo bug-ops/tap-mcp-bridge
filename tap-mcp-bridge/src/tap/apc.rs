@@ -35,8 +35,8 @@
 //! // Create card payment method
 //! let card = CardData {
 //!     number: "4111111111111111".to_owned(),
-//!     exp_month: "12".to_owned(),
-//!     exp_year: "25".to_owned(),
+//!     exp_month: "12".parse()?,
+//!     exp_year: "25".parse()?,
 //!     cvv: "123".to_owned(),
 //!     cardholder_name: "John Doe".to_owned(),
 //! };
@@ -107,8 +107,8 @@ pub use crate::tap::jwe::RsaPublicKey;
 ///
 /// let card = CardData {
 ///     number: "4111111111111111".to_owned(),
-///     exp_month: "12".to_owned(),
-///     exp_year: "25".to_owned(),
+///     exp_month: "12".parse()?,
+///     exp_year: "25".parse()?,
 ///     cvv: "123".to_owned(),
 ///     cardholder_name: "John Doe".to_owned(),
 /// };
@@ -265,13 +265,13 @@ impl Apc {
 /// # Examples
 ///
 /// ```
-/// use tap_mcp_bridge::tap::apc::{BankAccountData, CardData, PaymentMethod};
+/// use tap_mcp_bridge::tap::apc::{AccountType, BankAccountData, CardData, PaymentMethod};
 ///
 /// // Card payment
 /// let card = CardData {
 ///     number: "4111111111111111".to_owned(),
-///     exp_month: "12".to_owned(),
-///     exp_year: "25".to_owned(),
+///     exp_month: "12".parse()?,
+///     exp_year: "25".parse()?,
 ///     cvv: "123".to_owned(),
 ///     cardholder_name: "John Doe".to_owned(),
 /// };
@@ -281,10 +281,11 @@ impl Apc {
 /// let account = BankAccountData {
 ///     account_number: "1234567890".to_owned(),
 ///     routing_number: "021000021".to_owned(),
-///     account_type: "checking".to_owned(),
+///     account_type: AccountType::Checking,
 ///     account_holder_name: "Jane Doe".to_owned(),
 /// };
 /// let payment = PaymentMethod::BankAccount(account);
+/// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
 /// ```
 #[derive(Debug, Clone)]
 pub enum PaymentMethod {
@@ -328,8 +329,8 @@ impl PaymentMethod {
     /// # fn example() -> tap_mcp_bridge::error::Result<()> {
     /// let card = CardData {
     ///     number: "4111111111111111".to_owned(),
-    ///     exp_month: "12".to_owned(),
-    ///     exp_year: "25".to_owned(),
+    ///     exp_month: "12".parse()?,
+    ///     exp_year: "25".parse()?,
     ///     cvv: "123".to_owned(),
     ///     cardholder_name: "John Doe".to_owned(),
     /// };
@@ -360,37 +361,7 @@ impl PaymentMethod {
 
     /// Serializes payment method to JSON.
     fn to_json(&self) -> Result<String> {
-        let json = match self {
-            Self::Card(card) => {
-                serde_json::json!({
-                    "type": "card",
-                    "cardNumber": card.number,
-                    "expiryMonth": card.exp_month,
-                    "expiryYear": card.exp_year,
-                    "cvv": card.cvv,
-                    "cardholderName": card.cardholder_name,
-                })
-            }
-            Self::BankAccount(account) => {
-                serde_json::json!({
-                    "type": "bank_account",
-                    "accountNumber": account.account_number,
-                    "routingNumber": account.routing_number,
-                    "accountType": account.account_type,
-                    "accountHolderName": account.account_holder_name,
-                })
-            }
-            Self::DigitalWallet(wallet) => {
-                serde_json::json!({
-                    "type": "digital_wallet",
-                    "walletType": wallet.wallet_type,
-                    "walletToken": wallet.wallet_token,
-                    "accountHolderName": wallet.account_holder_name,
-                })
-            }
-        };
-
-        serde_json::to_string(&json).map_err(|e| {
+        serde_json::to_string(&PaymentMethodWire::from(self)).map_err(|e| {
             BridgeError::CryptoError(format!("payment method serialization failed: {e}"))
         })
     }
@@ -414,22 +385,23 @@ impl PaymentMethod {
 ///
 /// let card = CardData {
 ///     number: "4111111111111111".to_owned(),
-///     exp_month: "12".to_owned(),
-///     exp_year: "25".to_owned(),
+///     exp_month: "12".parse()?,
+///     exp_year: "25".parse()?,
 ///     cvv: "123".to_owned(),
 ///     cardholder_name: "John Doe".to_owned(),
 /// };
 ///
 /// assert_eq!(card.last_four(), "1111");
+/// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
 /// ```
 #[derive(Clone)]
 pub struct CardData {
     /// Card number (PAN).
     pub number: String,
     /// Expiry month (01-12).
-    pub exp_month: String,
+    pub exp_month: ExpiryMonth,
     /// Expiry year (2-digit or 4-digit).
-    pub exp_year: String,
+    pub exp_year: ExpiryYear,
     /// Card verification value (CVV/CVC).
     pub cvv: String,
     /// Cardholder name as printed on card.
@@ -440,8 +412,8 @@ impl std::fmt::Debug for CardData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CardData")
             .field("number", &format_args!("****{}", self.last_four()))
-            .field("exp_month", &self.exp_month)
-            .field("exp_year", &self.exp_year)
+            .field("exp_month", &self.exp_month.as_str())
+            .field("exp_year", &self.exp_year.as_str())
             .field("cvv", &"***")
             .field("cardholder_name", &self.cardholder_name)
             .finish()
@@ -458,13 +430,14 @@ impl CardData {
     ///
     /// let card = CardData {
     ///     number: "4111111111111111".to_owned(),
-    ///     exp_month: "12".to_owned(),
-    ///     exp_year: "25".to_owned(),
+    ///     exp_month: "12".parse()?,
+    ///     exp_year: "25".parse()?,
     ///     cvv: "123".to_owned(),
     ///     cardholder_name: "John Doe".to_owned(),
     /// };
     ///
     /// assert_eq!(card.last_four(), "1111");
+    /// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
     /// ```
     #[must_use]
     #[allow(clippy::string_slice, reason = "card numbers are ASCII digits")]
@@ -487,19 +460,26 @@ impl CardData {
     ///
     /// let card = CardData {
     ///     number: "4111111111111111".to_owned(),
-    ///     exp_month: "12".to_owned(),
-    ///     exp_year: "25".to_owned(),
+    ///     exp_month: "12".parse()?,
+    ///     exp_year: "25".parse()?,
     ///     cvv: "123".to_owned(),
     ///     cardholder_name: "John Doe".to_owned(),
     /// };
     ///
     /// let hash = card.credential_hash();
     /// assert_eq!(hash.len(), 64); // SHA-256 produces 64 hex characters
+    /// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
     /// ```
     #[must_use]
     pub fn credential_hash(&self) -> String {
         // Concatenate: 16-digit PAN + 2-digit exp month + 2-digit exp year + 3-digit CVV
-        let credential = format!("{}{}{}{}", self.number, self.exp_month, self.exp_year, self.cvv);
+        let credential = format!(
+            "{}{}{}{}",
+            self.number,
+            self.exp_month.as_str(),
+            self.exp_year.as_str(),
+            self.cvv
+        );
 
         // Compute SHA-256
         let mut hasher = Sha256::new();
@@ -527,12 +507,12 @@ impl Drop for CardData {
 /// # Examples
 ///
 /// ```
-/// use tap_mcp_bridge::tap::apc::BankAccountData;
+/// use tap_mcp_bridge::tap::apc::{AccountType, BankAccountData};
 ///
 /// let account = BankAccountData {
 ///     account_number: "1234567890".to_owned(),
 ///     routing_number: "021000021".to_owned(),
-///     account_type: "checking".to_owned(),
+///     account_type: AccountType::Checking,
 ///     account_holder_name: "Jane Doe".to_owned(),
 /// };
 ///
@@ -545,7 +525,7 @@ pub struct BankAccountData {
     /// Bank routing number (ABA).
     pub routing_number: String,
     /// Account type (checking or savings).
-    pub account_type: String,
+    pub account_type: AccountType,
     /// Account holder name.
     pub account_holder_name: String,
 }
@@ -555,7 +535,7 @@ impl std::fmt::Debug for BankAccountData {
         f.debug_struct("BankAccountData")
             .field("account_number", &format_args!("****{}", self.last_four()))
             .field("routing_number", &"*****")
-            .field("account_type", &self.account_type)
+            .field("account_type", &self.account_type.as_str())
             .field("account_holder_name", &self.account_holder_name)
             .finish()
     }
@@ -618,55 +598,123 @@ impl Drop for DigitalWalletData {
 
 /// Card expiry month, 1 to 12.
 ///
-/// Keeps the accepted text so the wire bytes do not change.
+/// One or two ASCII digits in `1..=12`. The accepted text is kept as is, so that the wire bytes and
+/// the credential hash do not depend on how the value was spelled.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::tap::apc::ExpiryMonth;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let value: ExpiryMonth = "07".parse()?;
+/// assert_eq!(value.as_str(), "07");
+/// assert!("abc".parse::<ExpiryMonth>().is_err());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpiryMonth(String);
 
 impl ExpiryMonth {
     /// Returns the text exactly as accepted.
     #[must_use]
-    #[expect(clippy::todo, reason = "W0 signature stub")]
     pub fn as_str(&self) -> &str {
-        todo!()
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ExpiryMonth {
+    type Error = BridgeError;
+
+    fn try_from(value: String) -> Result<Self> {
+        let digits = value.bytes().all(|b| b.is_ascii_digit());
+        if digits
+            && value.len() <= 2
+            && value.parse::<u8>().is_ok_and(|month| (1..=12).contains(&month))
+        {
+            Ok(Self(value))
+        } else {
+            // The value is payment data and must not reach logs
+            Err(BridgeError::InvalidInput("expiry month must be 1 to 12".to_owned()))
+        }
     }
 }
 
 impl std::str::FromStr for ExpiryMonth {
     type Err = BridgeError;
 
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn from_str(_value: &str) -> Result<Self> {
-        todo!()
+    fn from_str(value: &str) -> Result<Self> {
+        Self::try_from(value.to_owned())
     }
 }
 
 /// Card expiry year, two or four digits.
 ///
-/// Keeps the accepted text so the wire bytes do not change.
+/// Exactly two or four ASCII digits. The accepted text is kept as is, so that the wire bytes and
+/// the credential hash do not depend on how the value was spelled.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::tap::apc::ExpiryYear;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let value: ExpiryYear = "2027".parse()?;
+/// assert_eq!(value.as_str(), "2027");
+/// assert!("abc".parse::<ExpiryYear>().is_err());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpiryYear(String);
 
 impl ExpiryYear {
     /// Returns the text exactly as accepted.
     #[must_use]
-    #[expect(clippy::todo, reason = "W0 signature stub")]
     pub fn as_str(&self) -> &str {
-        todo!()
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ExpiryYear {
+    type Error = BridgeError;
+
+    fn try_from(value: String) -> Result<Self> {
+        let digits = value.bytes().all(|b| b.is_ascii_digit());
+        if digits && matches!(value.len(), 2 | 4) {
+            Ok(Self(value))
+        } else {
+            // The value is payment data and must not reach logs
+            Err(BridgeError::InvalidInput("expiry year must have 2 or 4 digits".to_owned()))
+        }
     }
 }
 
 impl std::str::FromStr for ExpiryYear {
     type Err = BridgeError;
 
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn from_str(_value: &str) -> Result<Self> {
-        todo!()
+    fn from_str(value: &str) -> Result<Self> {
+        Self::try_from(value.to_owned())
     }
 }
 
 /// Kind of bank account.
 ///
 /// A closed set, so that no other value can reach the payment wire format.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::tap::apc::AccountType;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let account_type: AccountType = "savings".parse()?;
+/// assert_eq!(account_type, AccountType::Savings);
+/// assert_eq!(account_type.as_str(), "savings");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountType {
     /// Checking account.
@@ -675,12 +723,99 @@ pub enum AccountType {
     Savings,
 }
 
+impl AccountType {
+    /// Returns the lowercase name used on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Savings => "savings",
+        }
+    }
+}
+
 impl std::str::FromStr for AccountType {
     type Err = BridgeError;
 
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn from_str(_value: &str) -> Result<Self> {
-        todo!()
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "checking" => Ok(Self::Checking),
+            "savings" => Ok(Self::Savings),
+            _ => Err(BridgeError::InvalidInput(
+                "account type must be checking or savings".to_owned(),
+            )),
+        }
+    }
+}
+
+impl TryFrom<String> for AccountType {
+    type Error = BridgeError;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+/// Borrowed wire form of [`PaymentMethod`].
+///
+/// Private, so that payment data has no public serialization path.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PaymentMethodWire<'a> {
+    Card(CardWire<'a>),
+    BankAccount(BankAccountWire<'a>),
+    DigitalWallet(DigitalWalletWire<'a>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CardWire<'a> {
+    card_number: &'a str,
+    expiry_month: &'a str,
+    expiry_year: &'a str,
+    cvv: &'a str,
+    cardholder_name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankAccountWire<'a> {
+    account_number: &'a str,
+    routing_number: &'a str,
+    account_type: &'a str,
+    account_holder_name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DigitalWalletWire<'a> {
+    wallet_type: &'a str,
+    wallet_token: &'a str,
+    account_holder_name: &'a str,
+}
+
+impl<'a> From<&'a PaymentMethod> for PaymentMethodWire<'a> {
+    fn from(method: &'a PaymentMethod) -> Self {
+        match method {
+            PaymentMethod::Card(card) => Self::Card(CardWire {
+                card_number: &card.number,
+                expiry_month: card.exp_month.as_str(),
+                expiry_year: card.exp_year.as_str(),
+                cvv: &card.cvv,
+                cardholder_name: &card.cardholder_name,
+            }),
+            PaymentMethod::BankAccount(account) => Self::BankAccount(BankAccountWire {
+                account_number: &account.account_number,
+                routing_number: &account.routing_number,
+                account_type: account.account_type.as_str(),
+                account_holder_name: &account.account_holder_name,
+            }),
+            PaymentMethod::DigitalWallet(wallet) => Self::DigitalWallet(DigitalWalletWire {
+                wallet_type: &wallet.wallet_type,
+                wallet_token: &wallet.wallet_token,
+                account_holder_name: &wallet.account_holder_name,
+            }),
+        }
     }
 }
 
@@ -835,15 +970,15 @@ mwIDAQAB
     fn test_card_data_creation() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
 
         assert_eq!(card.number, "4111111111111111");
-        assert_eq!(card.exp_month, "12");
-        assert_eq!(card.exp_year, "25");
+        assert_eq!(card.exp_month.as_str(), "12");
+        assert_eq!(card.exp_year.as_str(), "25");
         assert_eq!(card.cvv, "123");
         assert_eq!(card.cardholder_name, "John Doe");
     }
@@ -852,8 +987,8 @@ mwIDAQAB
     fn test_card_last_four() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
@@ -865,8 +1000,8 @@ mwIDAQAB
     fn test_card_credential_hash() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
@@ -879,8 +1014,8 @@ mwIDAQAB
     fn test_card_credential_hash_consistency() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
@@ -896,13 +1031,13 @@ mwIDAQAB
         let account = BankAccountData {
             account_number: "1234567890".to_owned(),
             routing_number: "021000021".to_owned(),
-            account_type: "checking".to_owned(),
+            account_type: AccountType::Checking,
             account_holder_name: "Jane Doe".to_owned(),
         };
 
         assert_eq!(account.account_number, "1234567890");
         assert_eq!(account.routing_number, "021000021");
-        assert_eq!(account.account_type, "checking");
+        assert_eq!(account.account_type, AccountType::Checking);
         assert_eq!(account.account_holder_name, "Jane Doe");
     }
 
@@ -911,7 +1046,7 @@ mwIDAQAB
         let account = BankAccountData {
             account_number: "1234567890".to_owned(),
             routing_number: "021000021".to_owned(),
-            account_type: "checking".to_owned(),
+            account_type: AccountType::Checking,
             account_holder_name: "Jane Doe".to_owned(),
         };
 
@@ -922,8 +1057,8 @@ mwIDAQAB
     fn test_card_data_debug_does_not_leak_sensitive_data() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
@@ -956,7 +1091,7 @@ mwIDAQAB
         let account = BankAccountData {
             account_number: "1234567890".to_owned(),
             routing_number: "021000021".to_owned(),
-            account_type: "checking".to_owned(),
+            account_type: AccountType::Checking,
             account_holder_name: "Jane Doe".to_owned(),
         };
 
@@ -1006,8 +1141,8 @@ mwIDAQAB
     fn test_payment_method_card_encryption() {
         let card = CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         };
@@ -1028,7 +1163,7 @@ mwIDAQAB
         let account = BankAccountData {
             account_number: "1234567890".to_owned(),
             routing_number: "021000021".to_owned(),
-            account_type: "checking".to_owned(),
+            account_type: AccountType::Checking,
             account_holder_name: "Jane Doe".to_owned(),
         };
         let payment = PaymentMethod::BankAccount(account);
@@ -1103,8 +1238,8 @@ mwIDAQAB
     fn test_payment_method_card_to_json_key_order() {
         let payment = PaymentMethod::Card(CardData {
             number: "4111111111111111".to_owned(),
-            exp_month: "12".to_owned(),
-            exp_year: "25".to_owned(),
+            exp_month: "12".parse().unwrap(),
+            exp_year: "25".parse().unwrap(),
             cvv: "123".to_owned(),
             cardholder_name: "John Doe".to_owned(),
         });
@@ -1120,7 +1255,7 @@ mwIDAQAB
         let payment = PaymentMethod::BankAccount(BankAccountData {
             account_number: "1234567890".to_owned(),
             routing_number: "021000021".to_owned(),
-            account_type: "checking".to_owned(),
+            account_type: AccountType::Checking,
             account_holder_name: "Jane Smith".to_owned(),
         });
         let json = payment.to_json().unwrap();

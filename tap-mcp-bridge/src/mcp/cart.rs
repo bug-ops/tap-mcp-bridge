@@ -189,15 +189,7 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
 pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartState> {
     info!("fetching cart state");
 
-    let contextual_data = ContextualData {
-        country_code: params.context.country_code,
-        zip: params.context.zip,
-        ip_address: params.context.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.context.user_agent,
-            platform: params.context.platform,
-        },
-    };
+    let contextual_data = ContextualData::from(params.context);
 
     let path = build_url_with_query("/cart", &[
         ("cart_id", &params.cart_id),

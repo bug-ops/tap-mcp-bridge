@@ -112,6 +112,21 @@ impl TapSigner {
         body: &[u8],
         interaction_type: InteractionType,
     ) -> Result<TapSignature> {
+        let nonce = Uuid::new_v4().to_string();
+        self.sign_request_with_nonce(method, authority, path, body, interaction_type, &nonce)
+    }
+
+    /// Same as [`Self::sign_request`], with a nonce chosen by the caller, so that
+    /// the signature can share it with the ACRO, ID token and APC of the request.
+    pub(crate) fn sign_request_with_nonce(
+        &self,
+        method: &str,
+        authority: &str,
+        path: &str,
+        body: &[u8],
+        interaction_type: InteractionType,
+        nonce: &str,
+    ) -> Result<TapSignature> {
         let content_digest = Self::compute_content_digest(body);
         let created = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -120,9 +135,6 @@ impl TapSigner {
 
         // TAP requirement: expires must be within 8 minutes of created
         let expires = created + TAP_MAX_VALIDITY_WINDOW_SECS;
-
-        // Generate unique nonce for replay protection (TAP requirement)
-        let nonce = Uuid::new_v4().to_string();
 
         let keyid = self.compute_keyid();
         let tag = interaction_type.tag();
@@ -134,7 +146,7 @@ impl TapSigner {
             &content_digest,
             created,
             expires,
-            &nonce,
+            nonce,
             &keyid,
             tag,
         );
@@ -155,7 +167,7 @@ impl TapSigner {
             signature: format!("sig1=:{signature_b64}:"),
             signature_input,
             agent_directory: Arc::clone(&self.agent_directory),
-            nonce,
+            nonce: nonce.to_owned(),
         })
     }
 
@@ -348,8 +360,8 @@ impl TapSigner {
     /// // Create card payment method
     /// let card = CardData {
     ///     number: "4111111111111111".to_owned(),
-    ///     exp_month: "12".to_owned(),
-    ///     exp_year: "25".to_owned(),
+    ///     exp_month: "12".parse()?,
+    ///     exp_year: "25".parse()?,
     ///     cvv: "123".to_owned(),
     ///     cardholder_name: "John Doe".to_owned(),
     /// };
@@ -983,5 +995,16 @@ mod tests {
         // Verify all three share the same nonce
         assert_eq!(signature.nonce, id_token.claims.nonce);
         assert_eq!(signature.nonce, acro.nonce);
+    }
+
+    #[test]
+    fn test_sign_request_with_nonce_echoes_nonce() {
+        let signer =
+            TapSigner::new(SigningKey::from_bytes(&[7u8; 32]), "agent", "https://a.example");
+        let signature = signer
+            .sign_request_with_nonce("GET", "m.example", "/p", b"", InteractionType::Browse, "n-1")
+            .unwrap();
+        assert_eq!(signature.nonce, "n-1");
+        assert!(signature.signature_input.contains("nonce=\"n-1\""));
     }
 }

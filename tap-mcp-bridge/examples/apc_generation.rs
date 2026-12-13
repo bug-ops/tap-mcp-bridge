@@ -20,7 +20,7 @@
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::tap::{
     TapSigner,
-    apc::{BankAccountData, CardData, DigitalWalletData, PaymentMethod, RsaPublicKey},
+    apc::{AccountType, BankAccountData, CardData, DigitalWalletData, PaymentMethod, RsaPublicKey},
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -65,15 +65,15 @@ mwIDAQAB
 
     let card = CardData {
         number: "4111111111111111".to_owned(),
-        exp_month: "12".to_owned(),
-        exp_year: "25".to_owned(),
+        exp_month: "12".parse()?,
+        exp_year: "25".parse()?,
         cvv: "123".to_owned(),
         cardholder_name: "John Doe".to_owned(),
     };
 
     println!("3. Card Payment Data");
     println!("   Card Number: ****{}", card.last_four());
-    println!("   Expiry: {}/{}", card.exp_month, card.exp_year);
+    println!("   Expiry: {}/{}", card.exp_month.as_str(), card.exp_year.as_str());
     println!("   Cardholder: {}", card.cardholder_name);
     println!("   Credential Hash: {}\n", card.credential_hash());
 
@@ -102,7 +102,7 @@ mwIDAQAB
     let account = BankAccountData {
         account_number: "1234567890".to_owned(),
         routing_number: "021000021".to_owned(),
-        account_type: "checking".to_owned(),
+        account_type: AccountType::Checking,
         account_holder_name: "Jane Doe".to_owned(),
     };
 
@@ -115,7 +115,7 @@ mwIDAQAB
         &account.routing_number
     };
     println!("   Routing Number: ****{}", routing_last_4);
-    println!("   Account Type: {}", account.account_type);
+    println!("   Account Type: {}", account.account_type.as_str());
     // Redact account holder name (show only first character)
     let holder_first = account.account_holder_name.chars().next().unwrap_or('*');
     println!("   Account Holder: {}***\n", holder_first);

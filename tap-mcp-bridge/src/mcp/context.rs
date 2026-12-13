@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use crate::tap::acro::ContextualData;
+use crate::tap::acro::{ContextualData, DeviceData};
 
 /// Consumer location and device data sent with a tool call.
 #[derive(Debug, Clone, Deserialize)]
@@ -22,8 +22,12 @@ pub struct ConsumerContext {
 }
 
 impl From<ConsumerContext> for ContextualData {
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn from(_context: ConsumerContext) -> Self {
-        todo!()
+    fn from(context: ConsumerContext) -> Self {
+        Self {
+            country_code: context.country_code,
+            zip: context.zip,
+            ip_address: context.ip_address,
+            device_data: DeviceData { user_agent: context.user_agent, platform: context.platform },
+        }
     }
 }

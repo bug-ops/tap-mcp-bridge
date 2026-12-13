@@ -49,9 +49,8 @@ pub trait MerchantApi: Send + Sync {
     /// Returns the credentials the bridge must attach to requests for this merchant.
     ///
     /// `None` means the merchant needs no authentication beyond TAP signatures.
-    #[expect(clippy::todo, reason = "W0 signature stub")]
     fn auth_config(&self) -> Option<&crate::merchant::config::AuthConfig> {
-        todo!()
+        None
     }
 
     /// Returns the request transformer (if any custom transformation needed).

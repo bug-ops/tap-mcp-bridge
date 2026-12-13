@@ -204,34 +204,58 @@ pub struct PaymentResult {
 
 /// ISO 4217 currency code, validated and normalized to uppercase.
 ///
-/// Prevents free-form text from being used where a currency is expected.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Prevents free-form text from being used where a currency is expected. Only
+/// the format is checked (three ASCII letters), not membership in the ISO table.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::mcp::models::CurrencyCode;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let currency: CurrencyCode = "usd".parse()?;
+/// assert_eq!(currency.as_str(), "USD");
+/// assert!("dollars".parse::<CurrencyCode>().is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct CurrencyCode(String);
 
 impl CurrencyCode {
     /// Returns the uppercase three-letter code.
     #[must_use]
-    #[expect(clippy::todo, reason = "W0 signature stub")]
     pub fn as_str(&self) -> &str {
-        todo!()
-    }
-}
-
-impl std::str::FromStr for CurrencyCode {
-    type Err = crate::error::BridgeError;
-
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn from_str(_value: &str) -> Result<Self, Self::Err> {
-        todo!()
+        &self.0
     }
 }
 
 impl TryFrom<String> for CurrencyCode {
     type Error = crate::error::BridgeError;
 
-    #[expect(clippy::todo, reason = "W0 signature stub")]
-    fn try_from(_value: String) -> Result<Self, Self::Error> {
-        todo!()
+    fn try_from(mut value: String) -> Result<Self, Self::Error> {
+        if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(crate::error::BridgeError::InvalidInput(
+                "currency code must be 3 ASCII letters".to_owned(),
+            ));
+        }
+        value.make_ascii_uppercase();
+        Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for CurrencyCode {
+    type Err = crate::error::BridgeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value.to_owned())
+    }
+}
+
+impl From<CurrencyCode> for String {
+    fn from(code: CurrencyCode) -> Self {
+        code.0
     }
 }
 
@@ -682,5 +706,17 @@ mod tests {
 
             assert_eq!(cart.currency, currency);
         }
+    }
+
+    #[test]
+    fn test_currency_code_serde_normalizes_to_uppercase() {
+        let code: CurrencyCode = serde_json::from_str("\"eUr\"").unwrap();
+        assert_eq!(serde_json::to_string(&code).unwrap(), "\"EUR\"");
+    }
+
+    #[test]
+    fn test_currency_code_invalid_input_is_not_echoed() {
+        let error = serde_json::from_str::<CurrencyCode>("\"zzyzx\"").unwrap_err();
+        assert!(!error.to_string().contains("zzyzx"), "{error}");
     }
 }

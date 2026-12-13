@@ -106,8 +106,8 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
                 cardholder_name,
             } => Self::Card(CardData {
                 number: card_number,
-                exp_month: expiry_month,
-                exp_year: expiry_year,
+                exp_month: expiry_month.try_into()?,
+                exp_year: expiry_year.try_into()?,
                 cvv,
                 cardholder_name,
             }),
@@ -119,7 +119,7 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
             } => Self::BankAccount(BankAccountData {
                 account_number,
                 routing_number,
-                account_type,
+                account_type: account_type.try_into()?,
                 account_holder_name,
             }),
             PaymentMethodParams::DigitalWallet {
@@ -411,8 +411,8 @@ mod tests {
                 unreachable!("expected Card variant");
             };
             assert_eq!(data.number, number);
-            assert_eq!(data.exp_month, month);
-            assert_eq!(data.exp_year, year);
+            assert_eq!(data.exp_month.as_str(), month);
+            assert_eq!(data.exp_year.as_str(), year);
             assert_eq!(data.cvv, cvv);
         }
     }
@@ -446,7 +446,7 @@ mod tests {
             let PaymentMethod::BankAccount(data) = payment_method else {
                 unreachable!("expected BankAccount variant");
             };
-            assert_eq!(data.account_type, account_type);
+            assert_eq!(data.account_type.as_str(), account_type);
         }
     }
 
@@ -582,8 +582,8 @@ mod tests {
             unreachable!("expected Card variant");
         };
         assert_eq!(data.number, "5555555555554444");
-        assert_eq!(data.exp_month, "06");
-        assert_eq!(data.exp_year, "2026");
+        assert_eq!(data.exp_month.as_str(), "06");
+        assert_eq!(data.exp_year.as_str(), "2026");
         assert_eq!(data.cvv, "789");
         assert_eq!(data.cardholder_name, "Jane Smith");
     }
@@ -603,7 +603,7 @@ mod tests {
         };
         assert_eq!(data.account_number, "9876543210");
         assert_eq!(data.routing_number, "111000025");
-        assert_eq!(data.account_type, "savings");
+        assert_eq!(data.account_type.as_str(), "savings");
         assert_eq!(data.account_holder_name, "Bob Johnson");
     }
 
@@ -703,7 +703,7 @@ mod tests {
             let PaymentMethod::Card(data) = payment_method else {
                 unreachable!("expected Card variant");
             };
-            assert_eq!(data.exp_year, year);
+            assert_eq!(data.exp_year.as_str(), year);
         }
     }
 

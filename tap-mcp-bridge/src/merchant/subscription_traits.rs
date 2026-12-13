@@ -181,6 +181,10 @@ impl MerchantApi for DefaultSubscriptionMerchant {
         self.base.field_mapper()
     }
 
+    fn auth_config(&self) -> Option<&crate::merchant::AuthConfig> {
+        self.base.auth_config()
+    }
+
     fn to_standard_catalog(
         &self,
         catalog: Self::ProductCatalog,
@@ -316,6 +320,22 @@ impl SubscriptionMerchantApi for DefaultSubscriptionMerchant {
 mod tests {
     use super::*;
     use crate::merchant::DefaultMerchant;
+
+    #[test]
+    fn test_subscription_merchant_exposes_base_auth_config() {
+        let base = DefaultMerchant::from_toml(
+            "name = \"M\"\nbase_url = \"https://api.example.com\"\n[auth]\ntype = \
+             \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"KEY\"\n",
+        )
+        .unwrap();
+        let merchant = DefaultSubscriptionMerchant::new(base);
+
+        std::assert_matches!(
+            merchant.auth_config(),
+            Some(crate::merchant::AuthConfig::ApiKey { header, env_var })
+                if header == "X-Api-Key" && env_var == "KEY"
+        );
+    }
 
     // ========================================================================
     // PlanQueryParams Tests
