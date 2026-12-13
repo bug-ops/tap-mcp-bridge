@@ -1,23 +1,20 @@
 //! Guards the `rmcp` requirement: 3.13 rejects `tools/call` with `"arguments": null`.
 
+mod common;
+
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::channel,
     time::Duration,
 };
 
+use common::server_command;
 use serde_json::{Value, json};
 
 #[test]
 fn test_tool_call_with_null_arguments_is_answered() {
-    let mut server = Command::new(env!("CARGO_BIN_EXE_tap-mcp-server"))
-        .env("TAP_AGENT_ID", "agent-1")
-        .env("TAP_AGENT_DIRECTORY", "https://agent.example.com")
-        .env(
-            "TAP_SIGNING_KEY",
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-        )
+    let mut server = server_command()
         .env("RUST_LOG", "off")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,10 +1,13 @@
 //! Payment data passed as tool arguments must never reach the server's logs.
 
+mod common;
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
+use common::server_command;
 use serde_json::{Value, json};
 
 const PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
@@ -28,13 +31,7 @@ const SECRETS: [&str; 5] = [
 
 #[test]
 fn test_trace_logging_leaves_no_payment_data_in_stderr() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tap-mcp-server"))
-        .env("TAP_AGENT_ID", "agent-1")
-        .env("TAP_AGENT_DIRECTORY", "https://agent.example.com")
-        .env(
-            "TAP_SIGNING_KEY",
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-        )
+    let mut child = server_command()
         .env("LOG_FORMAT", "pretty")
         .env("RUST_LOG", "trace,rmcp=trace,rmcp::service=trace")
         .stdin(Stdio::piped())
