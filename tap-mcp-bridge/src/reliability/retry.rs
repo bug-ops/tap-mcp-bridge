@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(*call_count.lock().unwrap(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_retry_with_backoff_timing() {
         let policy = RetryPolicy {
             max_attempts: 3,
@@ -423,7 +423,7 @@ mod tests {
         };
         let call_count = Arc::new(Mutex::new(0));
 
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let count_clone = Arc::clone(&call_count);
         let _result = retry_with_backoff(&policy, || {
             let count = Arc::clone(&count_clone);
@@ -439,7 +439,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         // Should have delays: 10ms + 20ms = 30ms minimum
-        // Allow some overhead for test execution
+        // The paused clock makes this independent of host load
         assert!(elapsed >= Duration::from_millis(30), "Expected at least 30ms, got {elapsed:?}");
         assert_eq!(*call_count.lock().unwrap(), 3);
     }

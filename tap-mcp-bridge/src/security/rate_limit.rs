@@ -62,11 +62,11 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use lru::LruCache;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 use tracing::{debug, instrument, warn};
 
 use crate::{
@@ -606,7 +606,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_refills_over_time() {
         let config = RateLimitConfig { requests_per_second: 10, burst_size: 1 };
 
@@ -619,20 +619,20 @@ mod tests {
         assert!(limiter.acquire().await.is_err());
 
         // Wait for refill (100ms = 0.1s * 10 req/s = 1 token)
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::advance(Duration::from_millis(100)).await;
 
         // Should now have a token available
         assert!(limiter.acquire().await.is_ok(), "Token should be refilled after waiting");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_caps_at_burst_size() {
         let config = RateLimitConfig { requests_per_second: 100, burst_size: 2 };
 
         let limiter = RateLimiter::new(config);
 
         // Wait long enough to generate many tokens
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
 
         // Should only allow burst_size requests (bucket capacity)
         assert!(limiter.acquire().await.is_ok());
@@ -640,7 +640,7 @@ mod tests {
         assert!(limiter.acquire().await.is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_blocking_waits() {
         let config = RateLimitConfig { requests_per_second: 10, burst_size: 1 };
 
@@ -726,7 +726,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limited_signer_blocking_waits() {
         use ed25519_dalek::SigningKey;
 
@@ -799,7 +799,7 @@ mod tests {
         assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_fractional_refill() {
         let config = RateLimitConfig {
             requests_per_second: 2, // 0.5 seconds per token
@@ -812,19 +812,19 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Wait for partial refill (250ms = 0.5 tokens at 2 req/s)
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
 
         // Should still be rate limited (need full token)
         assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
 
         // Wait another 250ms (total 500ms = 1 token)
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
 
         // Now should have a full token
         assert!(limiter.acquire().await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_precision_with_small_intervals() {
         let config = RateLimitConfig {
             requests_per_second: 100, // 10ms per token
@@ -839,7 +839,7 @@ mod tests {
         assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
 
         // Wait for exactly one token refill
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        tokio::time::advance(Duration::from_millis(15)).await;
 
         // Should have one token available
         assert!(limiter.acquire().await.is_ok());

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{BridgeError, Result},
-    tap::TAP_MAX_VALIDITY_WINDOW_SECS,
+    tap::{TAP_MAX_VALIDITY_WINDOW_SECS, jwk::Jwk},
 };
 
 /// TAP interaction type determining the signature tag.
@@ -213,7 +213,7 @@ impl TapSigner {
     #[must_use]
     pub fn generate_jwks(&self) -> crate::tap::jwk::Jwks {
         let verifying_key = self.signing_key.verifying_key();
-        let jwk = crate::tap::jwk::Jwk::from_verifying_key(&verifying_key);
+        let jwk = Jwk::from_verifying_key(&verifying_key);
         crate::tap::jwk::Jwks::new(jwk)
     }
 
@@ -403,16 +403,7 @@ impl TapSigner {
 
     /// Computes JWK thumbprint for keyid.
     fn compute_keyid(&self) -> String {
-        let verifying_key = self.signing_key.verifying_key();
-        let x_b64 = base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            verifying_key.as_bytes(),
-        );
-
-        let jwk_json = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x_b64}"}}"#);
-
-        let hash = Sha256::digest(jwk_json.as_bytes());
-        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, hash)
+        Jwk::from_verifying_key(&self.signing_key.verifying_key()).kid
     }
 
     /// Builds signature base string per RFC 9421 with TAP extensions.

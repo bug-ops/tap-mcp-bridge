@@ -66,11 +66,13 @@
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use signature::Signer;
 use zeroize::Zeroize;
 
-use crate::error::{BridgeError, Result};
 pub use crate::tap::jwe::RsaPublicKey;
+use crate::{
+    error::{BridgeError, Result},
+    tap::{canonical_json, sign_base},
+};
 
 /// Agentic Payment Container (APC).
 ///
@@ -197,29 +199,9 @@ impl Apc {
         };
 
         // Generate signature over all fields except signature
-        let signature = apc.compute_signature(signing_key)?;
-        apc.signature = signature;
+        apc.signature = sign_base(&apc.signature_base()?, signing_key);
 
         Ok(apc)
-    }
-
-    /// Computes signature over APC fields.
-    ///
-    /// Signs all fields except the signature field itself using Ed25519.
-    /// The signature base is the canonical JSON representation of the APC
-    /// without the signature field.
-    fn compute_signature(&self, signing_key: &SigningKey) -> Result<String> {
-        // Create signature base: JSON of all fields except signature
-        let base = self.signature_base()?;
-
-        // Sign with Ed25519
-        let signature_bytes = signing_key.sign(base.as_bytes());
-
-        // Encode as base64url
-        Ok(base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            signature_bytes.to_bytes(),
-        ))
     }
 
     /// Creates signature base string (canonical JSON without signature field).
@@ -246,9 +228,14 @@ impl Apc {
             alg: &self.alg,
         };
 
-        serde_json::to_string(&base)
-            .map_err(|e| BridgeError::CryptoError(format!("APC JSON serialization failed: {e}")))
+        canonical_json("APC", &base)
     }
+}
+
+/// The longest suffix of at most four bytes, never splitting a character.
+fn last_four(number: &str) -> &str {
+    let start = number.ceil_char_boundary(number.len().saturating_sub(4));
+    number.get(start..).unwrap_or_default()
 }
 
 /// Payment method type for APC.
@@ -440,13 +427,8 @@ impl CardData {
     /// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
     /// ```
     #[must_use]
-    #[allow(clippy::string_slice, reason = "card numbers are ASCII digits")]
     pub fn last_four(&self) -> &str {
-        if self.number.len() >= 4 {
-            &self.number[self.number.len() - 4..]
-        } else {
-            &self.number
-        }
+        last_four(&self.number)
     }
 
     /// Computes payment credential hash per TAP specification.
@@ -468,6 +450,7 @@ impl CardData {
     ///
     /// let hash = card.credential_hash();
     /// assert_eq!(hash.len(), 64); // SHA-256 produces 64 hex characters
+    /// //
     /// # Ok::<(), tap_mcp_bridge::error::BridgeError>(())
     /// ```
     #[must_use]
@@ -544,13 +527,8 @@ impl std::fmt::Debug for BankAccountData {
 impl BankAccountData {
     /// Returns last four digits of account number for display.
     #[must_use]
-    #[allow(clippy::string_slice, reason = "account numbers are ASCII digits")]
     pub fn last_four(&self) -> &str {
-        if self.account_number.len() >= 4 {
-            &self.account_number[self.account_number.len() - 4..]
-        } else {
-            &self.account_number
-        }
+        last_four(&self.account_number)
     }
 }
 

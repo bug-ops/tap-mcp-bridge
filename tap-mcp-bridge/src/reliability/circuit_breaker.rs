@@ -48,11 +48,11 @@
 
 use std::{
     sync::atomic::{AtomicU8, AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use thiserror::Error;
-use tokio::sync::RwLock;
+use tokio::{sync::RwLock, time::Instant};
 
 /// Circuit breaker state.
 ///
@@ -485,7 +485,7 @@ pub enum CircuitBreakerError<E> {
 mod tests {
     use std::sync::Arc;
 
-    use tokio::time::sleep;
+    use tokio::time::advance;
 
     use super::*;
 
@@ -550,7 +550,7 @@ mod tests {
         assert!(matches!(result, Err(CircuitBreakerError::Open)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_circuit_half_open_after_timeout() {
         let config = CircuitBreakerConfig {
             failure_threshold: 2,
@@ -565,8 +565,8 @@ mod tests {
         }
         assert_eq!(breaker.state(), CircuitState::Open);
 
-        // Wait for timeout
-        sleep(Duration::from_millis(150)).await;
+        // Let the timeout elapse
+        advance(Duration::from_millis(150)).await;
 
         // Next call should transition to HalfOpen
         let result = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(breaker.state(), CircuitState::HalfOpen);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_circuit_closes_after_success_threshold() {
         let config = CircuitBreakerConfig {
             failure_threshold: 2,
@@ -590,8 +590,8 @@ mod tests {
         }
         assert_eq!(breaker.state(), CircuitState::Open);
 
-        // Wait for timeout
-        sleep(Duration::from_millis(150)).await;
+        // Let the timeout elapse
+        advance(Duration::from_millis(150)).await;
 
         // Succeed twice to close circuit
         for _ in 0..2 {
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(breaker.state(), CircuitState::Closed);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_half_open_reopens_on_failure() {
         let config = CircuitBreakerConfig {
             failure_threshold: 2,
@@ -616,8 +616,8 @@ mod tests {
             let _ = breaker.call(|| async { Err::<String, _>("failure") }).await;
         }
 
-        // Wait for timeout to transition to HalfOpen
-        sleep(Duration::from_millis(150)).await;
+        // Let the timeout elapse to transition to HalfOpen
+        advance(Duration::from_millis(150)).await;
 
         // First call succeeds and transitions to HalfOpen
         let _ = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(breaker.state(), CircuitState::Open);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_circuit_breaker_multiple_half_open_failures() {
         let config = CircuitBreakerConfig {
             failure_threshold: 2,
@@ -782,8 +782,8 @@ mod tests {
             let _ = breaker.call(|| async { Err::<String, _>("failure") }).await;
         }
 
-        // Wait for timeout and enter HalfOpen
-        sleep(Duration::from_millis(150)).await;
+        // Let the timeout elapse and enter HalfOpen
+        advance(Duration::from_millis(150)).await;
         let _ = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
         assert_eq!(breaker.state(), CircuitState::HalfOpen);
 
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(breaker.state(), CircuitState::Open);
 
         // Try again after timeout
-        sleep(Duration::from_millis(150)).await;
+        advance(Duration::from_millis(150)).await;
         let _ = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
         assert_eq!(breaker.state(), CircuitState::HalfOpen);
 

@@ -50,7 +50,12 @@ impl NonceCache {
     /// acceptable to [`TapVerifier::verify_request`] (i.e. `expires + skew < now`).
     fn sweep_expired(&mut self, now: u64) {
         let cutoff = now.saturating_sub(CLOCK_SKEW_TOLERANCE_SECS);
+        let before = self.entries.len();
         self.entries.retain(|_, expires| *expires >= cutoff);
+        let evicted = before - self.entries.len();
+        if evicted > 0 {
+            debug!(evicted, remaining = self.entries.len(), "Swept expired replay nonces");
+        }
     }
 
     /// Records `nonce` as seen. Caller MUST have called [`Self::sweep_expired`]
@@ -204,24 +209,7 @@ impl TapVerifier {
             ));
         }
 
-        // 3. Check replay protection (TTL-driven, fail-closed on saturation).
-        {
-            let mut cache = self.nonce_cache.lock().map_err(|_| {
-                BridgeError::CryptoError("Failed to acquire nonce cache lock".to_owned())
-            })?;
-
-            cache.sweep_expired(now);
-            match cache.check_and_insert(&nonce, expires) {
-                Ok(()) => {}
-                Err(BridgeError::ReplayAttack) => {
-                    warn!(nonce, "Replay attack detected");
-                    return Err(BridgeError::ReplayAttack);
-                }
-                Err(e) => return Err(e),
-            }
-        };
-
-        // 4. Reconstruct signature base
+        // 3. Reconstruct signature base
         let content_digest = TapSigner::compute_content_digest(body);
 
         // Verify content-digest matches if present in input (it should be)
@@ -240,7 +228,7 @@ impl TapVerifier {
             tag,
         );
 
-        // 5. Verify signature
+        // 4. Verify signature
         // Extract base64 signature from header: sig1=:...:
         let sig_b64 = signature_header
             .trim()
@@ -263,6 +251,24 @@ impl TapVerifier {
             warn!(error = %e, "Signature verification failed");
             BridgeError::CryptoError(format!("Signature verification failed: {e}"))
         })?;
+
+        // 5. Check replay protection (TTL-driven, fail-closed on saturation). Only authenticated
+        // requests reach this point, so forged ones cannot consume cache capacity.
+        {
+            let mut cache = self.nonce_cache.lock().map_err(|_| {
+                BridgeError::CryptoError("Failed to acquire nonce cache lock".to_owned())
+            })?;
+
+            cache.sweep_expired(now);
+            match cache.check_and_insert(&nonce, expires) {
+                Ok(()) => {}
+                Err(BridgeError::ReplayAttack) => {
+                    warn!(nonce, "Replay attack detected");
+                    return Err(BridgeError::ReplayAttack);
+                }
+                Err(e) => return Err(e),
+            }
+        };
 
         debug!("Signature verified successfully");
         Ok(())
