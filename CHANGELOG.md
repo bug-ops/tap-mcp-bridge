@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- `Acro::create`, `Apc::create` and `IdToken::create` take `&AgentSigningKey`; `Acro::alg` and `Apc::alg` are `SignatureAlgorithm` (#PR)
-- `Jwk` has `key: JwkKey` in place of `kty`/`crv`/`x`, and `alg` is optional; a JWKS with other key types or algorithms no longer deserializes (#PR)
+- `Acro::create`, `Apc::create` and `IdToken::create` take `&AgentSigningKey`; `Acro::alg` and `Apc::alg` are `SignatureAlgorithm` (#388)
+- `Jwk` has `key: JwkKey` in place of `kty`/`crv`/`x`, and `alg` is optional; a JWKS with other key types or algorithms no longer deserializes (#388)
 - Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#383)
 - Signatures cover `@query` and a non-default port in `@authority` (#383)
 - `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget` (#383)
@@ -28,13 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `SignatureAlgorithm` implements `FromStr` (#PR)
-- RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#PR)
+- `SignatureAlgorithm` implements `FromStr` (#388)
+- RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#388)
 - Critical path benchmarks and `cargo make mutants` (#246, #249) (#370)
 
 ### Fixed
 
-- A non-UTF-8 `TAP_SIGNING_KEY` is no longer echoed in the startup error (#PR)
+- A non-UTF-8 `TAP_SIGNING_KEY` is no longer echoed in the startup error (#388)
 - Signatures and requests include the merchant base path (#383)
 - `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
 - `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231) (#370)
@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The minimum `aws-lc-rs` version is 1.19 (#PR)
+- The minimum `aws-lc-rs` version is 1.19 (#388)
 - The replay cache sweep visits only expired nonces (#383)
 - All GitHub Actions are pinned to full commit SHAs (#375)
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
