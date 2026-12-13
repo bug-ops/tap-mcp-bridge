@@ -24,19 +24,16 @@ use crate::{
         CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, RetryPolicy, is_retryable,
         retry_with_backoff,
     },
-    security::audit::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{InteractionType, RequestTarget, TapSigner, acro::ContextualData},
     transport::http::{
-        body::{ExcerptPolicy, classify_failure, read_response},
+        body::{ExcerptPolicy, classify_failure, collect_maskable_strings, read_response},
         path_only, reject_path_traversal, request_url,
     },
 };
 
 /// Maximum length for search parameters (defense in depth).
 const MAX_SEARCH_PARAM_LENGTH: usize = 256;
-
-/// Shortest sent value that is masked in an error excerpt.
-const MIN_MASKED_CHARS: usize = 4;
 
 /// Creates a configured HTTP client with connection pooling.
 ///
@@ -164,7 +161,7 @@ enum SuccessBody {
 #[instrument(
     skip(signer, request),
     fields(
-        merchant_url = request.merchant_url,
+        merchant_url = log_url(request.merchant_url).as_str(),
         consumer_id = redact_consumer_id(request.consumer_id).as_str(),
         method = request.method.as_str(),
         path = path_only(request.path)
@@ -188,7 +185,7 @@ pub(crate) async fn execute_tap_request(
 #[instrument(
     skip(signer, request),
     fields(
-        merchant_url = request.merchant_url,
+        merchant_url = log_url(request.merchant_url).as_str(),
         consumer_id = redact_consumer_id(request.consumer_id).as_str(),
         method = request.method.as_str(),
         path = path_only(request.path)
@@ -337,36 +334,17 @@ async fn send_attempt(
                 .map(String::as_str),
         );
     }
+    let mut echoed = Vec::new();
     if let Some(body) = &echoable {
-        collect_maskable_strings(body, &mut sent);
+        collect_maskable_strings(body, &mut echoed);
     }
+    sent.extend(echoed.iter().map(AsRef::<str>::as_ref));
     let excerpt = if auth.is_some() {
         ExcerptPolicy::Withhold
     } else {
         ExcerptPolicy::Include(&sent)
     };
     read_response(response, excerpt, request.method).await
-}
-
-/// Adds the string values of `body` that are long enough to identify someone. Shorter ones, such
-/// as country and currency codes, stay readable in the excerpt.
-fn collect_maskable_strings<'a>(body: &'a Value, strings: &mut Vec<&'a str>) {
-    match body {
-        Value::String(text) if text.chars().nth(MIN_MASKED_CHARS - 1).is_some() => {
-            strings.push(text);
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_maskable_strings(item, strings);
-            }
-        }
-        Value::Object(fields) => {
-            for field in fields.values() {
-                collect_maskable_strings(field, strings);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
 }
 
 /// Parses the body of a successful response to a read, naming it `what` in the error.

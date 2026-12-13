@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `Address` deserializes from a JSON object only, in tool arguments and merchant responses (#398)
+- `PlanId` and `SubscriptionId` reject ids outside the allowlist on deserialization, including merchant responses (#397)
 - Cart, product, variant, order and item id parameters are validated types, plan ids are validated by every tool, and endpoint resolver signatures take them (#406)
 - Merchant `api_prefix`, endpoints, field mappings and pagination, ignored before, now change the requests; `merchant_url` must not repeat the prefix (#406)
 - `EndpointResolver` requires `catalog_endpoint`, and `EndpointConfig` has a new `catalog` field (#406)
@@ -48,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `security::log_url` for logging URLs without userinfo and query (#402)
 - `tap-mcp-server --print-jwks` prints the public JWKS of the signing key (#406)
 - `catalog` merchant endpoint and `MerchantApi::pagination` (#406)
 - `SubscriptionMerchantApi` can be implemented outside the crate (#406)
@@ -60,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Log spans escape client values and omit URL userinfo and query (#402)
+- Dependabot auto-merge applies only to Dependabot commits on branches of this repository (#403)
 - Tools apply merchant endpoint overrides, `api_prefix`, field mappings, pagination and subscription settings (#406)
 - OAuth2 token responses and `payment_method` given as JSON arrays are rejected (#406)
 - Reads with a truncated body are retried and count against the circuit breaker (#406)
@@ -94,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `HttpTransport` error excerpts mask echoed request body values, or are withheld for a non-JSON body (#405)
+- A fixable CRITICAL or HIGH container scan finding fails CI (#401)
+- Release jobs build without a cache and publish the release with `gh` (#404, #399)
+- The root Docker image builds with `--locked` (#400)
 - `rmcp` upgraded to 3.13 (#396)
 - Lint suppressions use `#[expect]`; `allow_attributes` is linted (#396)
 - `docs/MCP_INTEGRATION.md` rewritten from the server tool surface (#396)

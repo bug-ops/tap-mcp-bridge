@@ -90,7 +90,7 @@ use tap_mcp_bridge::{
         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
         products::{GetProductParams, GetProductsParams, get_product, get_products},
     },
-    security::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{AgentSigningKey, SignatureAlgorithm, TapSigner},
 };
 use tracing::{error, info, instrument};
@@ -473,7 +473,11 @@ struct RemoveFromCartRequest {
 }
 
 /// Address fields exposed to MCP clients (mirrors `tap_mcp_bridge::mcp::models::Address`).
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(JsonSchema)]
+#[expect(
+    dead_code,
+    reason = "describes the input schema; the library type is deserialized"
+)]
 struct AddressRequest {
     /// Recipient name
     name: String,
@@ -491,20 +495,6 @@ struct AddressRequest {
     phone: Option<String>,
 }
 
-impl From<AddressRequest> for Address {
-    fn from(a: AddressRequest) -> Self {
-        Self {
-            name: a.name,
-            street: a.street,
-            city: a.city,
-            state: a.state,
-            postal_code: a.postal_code,
-            country: a.country,
-            phone: a.phone,
-        }
-    }
-}
-
 /// Create-order request parameters wrapper for MCP deserialization
 #[derive(Debug, Deserialize, JsonSchema)]
 struct CreateOrderRequest {
@@ -516,9 +506,11 @@ struct CreateOrderRequest {
     #[schemars(with = "String")]
     cart_id: CartId,
     /// Shipping address
-    shipping_address: AddressRequest,
+    #[schemars(with = "AddressRequest")]
+    shipping_address: Address,
     /// Billing address (omit to reuse shipping address)
-    billing_address: Option<AddressRequest>,
+    #[schemars(with = "Option<AddressRequest>")]
+    billing_address: Option<Address>,
     /// Delivery option (e.g. `standard`, `express`)
     delivery_option: Option<String>,
     /// Promotional code
@@ -667,7 +659,7 @@ impl TapMcpServer {
     #[tool(
         description = "Execute a payment checkout with TAP (Trusted Agent Protocol) authentication"
     )]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.0.consumer_id).as_str()))]
     async fn checkout_with_tap(
         &self,
         params: Parameters<CheckoutRequest>,
@@ -703,7 +695,7 @@ impl TapMcpServer {
     #[tool(
         description = "Browse merchant catalog with TAP (Trusted Agent Protocol) authentication"
     )]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.0.consumer_id).as_str()))]
     async fn browse_merchant(
         &self,
         params: Parameters<BrowseRequest>,
@@ -735,7 +727,7 @@ impl TapMcpServer {
 
     /// Retrieve product catalog from merchant
     #[tool(description = "Get product catalog from merchant with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.0.consumer_id).as_str()))]
     async fn get_products(
         &self,
         params: Parameters<GetProductsRequest>,
@@ -766,7 +758,7 @@ impl TapMcpServer {
 
     /// Retrieve a single product
     #[tool(description = "Get a single product from merchant with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, product_id = %params.0.product_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), product_id = %params.0.product_id))]
     async fn get_product(
         &self,
         params: Parameters<GetProductRequest>,
@@ -794,7 +786,7 @@ impl TapMcpServer {
 
     /// Add an item to a cart
     #[tool(description = "Add an item to a shopping cart with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, product_id = %params.0.product_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), product_id = %params.0.product_id))]
     async fn add_to_cart(
         &self,
         params: Parameters<AddToCartRequest>,
@@ -824,7 +816,7 @@ impl TapMcpServer {
 
     /// Get current cart state
     #[tool(description = "Get the state of a shopping cart with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, cart_id = %params.0.cart_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), cart_id = %params.0.cart_id))]
     async fn get_cart(
         &self,
         params: Parameters<GetCartRequest>,
@@ -852,7 +844,7 @@ impl TapMcpServer {
 
     /// Update the quantity of a cart item
     #[tool(description = "Update the quantity of a cart item with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, cart_id = %params.0.cart_id, item_id = %params.0.item_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), cart_id = %params.0.cart_id, item_id = %params.0.item_id))]
     async fn update_cart_item(
         &self,
         params: Parameters<UpdateCartItemRequest>,
@@ -881,7 +873,7 @@ impl TapMcpServer {
 
     /// Remove an item from a cart
     #[tool(description = "Remove an item from a cart with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, cart_id = %params.0.cart_id, item_id = %params.0.item_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), cart_id = %params.0.cart_id, item_id = %params.0.item_id))]
     async fn remove_from_cart(
         &self,
         params: Parameters<RemoveFromCartRequest>,
@@ -910,7 +902,7 @@ impl TapMcpServer {
 
     /// Create an order from a cart
     #[tool(description = "Create an order from a shopping cart with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, cart_id = %params.0.cart_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), cart_id = %params.0.cart_id))]
     async fn create_order(
         &self,
         params: Parameters<CreateOrderRequest>,
@@ -921,8 +913,8 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             cart_id: params.0.cart_id,
-            shipping_address: params.0.shipping_address.into(),
-            billing_address: params.0.billing_address.map(Into::into),
+            shipping_address: params.0.shipping_address,
+            billing_address: params.0.billing_address,
             delivery_option: params.0.delivery_option,
             promo_code: params.0.promo_code,
         };
@@ -941,7 +933,7 @@ impl TapMcpServer {
 
     /// Retrieve an order
     #[tool(description = "Get the details of an order with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, order_id = %params.0.order_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), order_id = %params.0.order_id))]
     async fn get_order(
         &self,
         params: Parameters<GetOrderRequest>,
@@ -972,7 +964,7 @@ impl TapMcpServer {
         description = "Process a payment for an order with TAP authentication; sensitive fields \
                        are encrypted into APC using the merchant's RSA public key"
     )]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, order_id = %params.0.order_id))]
+    #[instrument(skip(self, params), fields(merchant_url = log_url(&params.0.merchant_url).as_str(), order_id = %params.0.order_id))]
     async fn process_payment(
         &self,
         params: Parameters<ProcessPaymentRequest>,
@@ -1540,5 +1532,31 @@ mod tests {
 
             assert!(!error.to_string().contains(&number), "{error}");
         }
+    }
+
+    // Fails to compile when a field of either type has no counterpart.
+    impl From<Address> for AddressRequest {
+        fn from(address: Address) -> Self {
+            let Address { name, street, city, state, postal_code, country, phone } = address;
+            Self { name, street, city, state, postal_code, country, phone }
+        }
+    }
+
+    #[test]
+    fn test_address_arguments_are_objects_in_the_schema_and_on_the_wire() {
+        let address = serde_json::json!({"name": "n", "street": "s", "city": "c",
+            "state": "st", "postal_code": "p", "country": "US"});
+        let array = serde_json::json!(["n", "s", "c", "st", "p", "US", null]);
+        for field in ["shipping_address", "billing_address"] {
+            let mut arguments = serde_json::json!({"merchant_url": "u", "consumer_id": "c",
+                "cart_id": "c1", "shipping_address": address});
+            assert!(serde_json::from_value::<CreateOrderRequest>(arguments.clone()).is_ok());
+            arguments[field] = array.clone();
+            assert!(serde_json::from_value::<CreateOrderRequest>(arguments).is_err(), "{field}");
+        }
+
+        let schema = serde_json::to_value(schemars::schema_for!(CreateOrderRequest)).unwrap();
+        assert_eq!(schema["$defs"]["AddressRequest"]["type"], "object");
+        assert_eq!(schema["properties"]["shipping_address"]["$ref"], "#/$defs/AddressRequest");
     }
 }

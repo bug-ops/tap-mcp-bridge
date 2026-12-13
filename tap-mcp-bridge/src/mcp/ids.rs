@@ -73,6 +73,19 @@ id_kind!(
     "item_id"
 );
 
+/// The rule an identifier breaks, or `None` if it is safe as one path segment.
+pub(crate) fn allowlist_violation(value: &str) -> Option<&'static str> {
+    if value.is_empty() {
+        Some("cannot be empty")
+    } else if value.len() > MAX_ID_LENGTH {
+        Some("must be 64 characters or less")
+    } else if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Some("must contain only alphanumeric characters, hyphens, and underscores")
+    } else {
+        None
+    }
+}
+
 /// Identifier of a merchant resource of kind `K`.
 ///
 /// Holds 1 to 64 ASCII letters, digits, `-` or `_`.
@@ -104,16 +117,10 @@ impl<K: IdKind> ResourceId<K> {
     /// ```
     pub fn new<S: Into<String>>(value: S) -> Result<Self> {
         let value = value.into();
-        let rule = if value.is_empty() {
-            "cannot be empty"
-        } else if value.len() > MAX_ID_LENGTH {
-            "must be 64 characters or less"
-        } else if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            "must contain only alphanumeric characters, hyphens, and underscores"
-        } else {
-            return Ok(Self(value, PhantomData));
-        };
-        Err(BridgeError::InvalidInput(format!("{} {rule}", K::FIELD)))
+        match allowlist_violation(&value) {
+            None => Ok(Self(value, PhantomData)),
+            Some(rule) => Err(BridgeError::InvalidInput(format!("{} {rule}", K::FIELD))),
+        }
     }
 
     /// Returns the identifier.

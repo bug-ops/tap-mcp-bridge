@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{BridgeError, Result},
-    mcp::models::{CurrencyCode, Money},
+    mcp::{
+        ids::allowlist_violation,
+        models::{CurrencyCode, Money},
+    },
 };
 
 /// Maximum allowed usage quantity to prevent overflow and abuse.
@@ -19,8 +22,20 @@ const MAX_USAGE_QUANTITY: u64 = 1_000_000_000_000;
 /// Unique identifier for a subscription plan.
 ///
 /// Wraps merchant-provided plan ID with type safety.
+///
+/// Every construction path, deserialization included, goes through [`PlanId::new`], so a merchant
+/// response holding any other id does not parse: no tool could send that id back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct PlanId(String);
+
+impl TryFrom<String> for PlanId {
+    type Error = BridgeError;
+
+    fn try_from(value: String) -> Result<Self> {
+        Self::new(value)
+    }
+}
 
 impl PlanId {
     /// Creates a new plan ID after validation.
@@ -31,18 +46,10 @@ impl PlanId {
     /// Only alphanumeric characters, hyphens, and underscores are allowed.
     pub fn new<S: Into<String>>(id: S) -> Result<Self> {
         let id = id.into();
-        if id.is_empty() {
-            return Err(BridgeError::InvalidPlanId("plan_id cannot be empty".into()));
+        match allowlist_violation(&id) {
+            None => Ok(Self(id)),
+            Some(rule) => Err(BridgeError::InvalidPlanId(format!("plan_id {rule}"))),
         }
-        if id.len() > 64 {
-            return Err(BridgeError::InvalidPlanId("plan_id must be 64 characters or less".into()));
-        }
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err(BridgeError::InvalidPlanId(
-                "plan_id can only contain alphanumeric characters, hyphens, and underscores".into(),
-            ));
-        }
-        Ok(Self(id))
     }
 
     /// Returns the inner string reference.
@@ -53,8 +60,20 @@ impl PlanId {
 }
 
 /// Unique identifier for a subscription instance.
+///
+/// Every construction path, deserialization included, goes through [`SubscriptionId::new`], so a
+/// merchant response holding any other id does not parse: no tool could send that id back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct SubscriptionId(String);
+
+impl TryFrom<String> for SubscriptionId {
+    type Error = BridgeError;
+
+    fn try_from(value: String) -> Result<Self> {
+        Self::new(value)
+    }
+}
 
 impl SubscriptionId {
     /// Creates a new subscription ID after validation.
@@ -65,24 +84,12 @@ impl SubscriptionId {
     /// Only alphanumeric characters, hyphens, and underscores are allowed.
     pub fn new<S: Into<String>>(id: S) -> Result<Self> {
         let id = id.into();
-        if id.is_empty() {
-            return Err(BridgeError::InvalidSubscriptionId(
-                "subscription_id cannot be empty".into(),
-            ));
+        match allowlist_violation(&id) {
+            None => Ok(Self(id)),
+            Some(rule) => {
+                Err(BridgeError::InvalidSubscriptionId(format!("subscription_id {rule}")))
+            }
         }
-        if id.len() > 64 {
-            return Err(BridgeError::InvalidSubscriptionId(
-                "subscription_id must be 64 characters or less".into(),
-            ));
-        }
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err(BridgeError::InvalidSubscriptionId(
-                "subscription_id can only contain alphanumeric characters, hyphens, and \
-                 underscores"
-                    .into(),
-            ));
-        }
-        Ok(Self(id))
     }
 
     /// Returns the inner string reference.
@@ -446,6 +453,33 @@ mod tests {
     fn test_subscription_id_rejects_whitespace() {
         let result = SubscriptionId::new("sub 123");
         assert!(result.is_err());
+    }
+
+    // ========================================================================
+    // Deserialization Tests
+    // ========================================================================
+
+    #[test]
+    fn test_ids_deserialize_allowed_values_unchanged() {
+        let plan: PlanId = serde_json::from_str(r#""plan-123_ABC""#).unwrap();
+        let subscription: SubscriptionId = serde_json::from_str(r#""sub-456""#).unwrap();
+
+        assert_eq!(serde_json::to_string(&plan).unwrap(), r#""plan-123_ABC""#);
+        assert_eq!(serde_json::to_string(&subscription).unwrap(), r#""sub-456""#);
+    }
+
+    #[test]
+    fn test_ids_deserialize_applies_allowlist_without_echoing_input() {
+        for bad in ["", "a/b?c", "../secret", "bad id", &"z".repeat(65)] {
+            let json = serde_json::to_string(bad).unwrap();
+            let errors = [
+                serde_json::from_str::<PlanId>(&json).unwrap_err().to_string(),
+                serde_json::from_str::<SubscriptionId>(&json).unwrap_err().to_string(),
+            ];
+            for message in errors {
+                assert!(bad.is_empty() || !message.contains(bad), "echoes input: {message}");
+            }
+        }
     }
 
     // ========================================================================

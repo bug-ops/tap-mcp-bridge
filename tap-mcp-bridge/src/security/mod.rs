@@ -68,7 +68,8 @@ mod loopback;
 mod rate_limit;
 
 pub use audit::{
-    AuditDetails, AuditEvent, AuditEventType, audit_log, redact_consumer_id, redact_sensitive,
+    AuditDetails, AuditEvent, AuditEventType, audit_log, log_url, redact_consumer_id,
+    redact_sensitive,
 };
 pub(crate) use loopback::{LoopbackPolicy, is_named_loopback};
 pub use rate_limit::{KeyedRateLimiter, RateLimitConfig, RateLimitedSigner, RateLimiter};

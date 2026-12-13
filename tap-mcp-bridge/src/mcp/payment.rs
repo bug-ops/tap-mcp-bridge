@@ -19,7 +19,7 @@ use crate::{
         models::PaymentResult,
     },
     merchant::MerchantApi,
-    security::{KeyedRateLimiter, RateLimitConfig, redact_consumer_id},
+    security::{KeyedRateLimiter, RateLimitConfig, log_url, redact_consumer_id},
     serde_object::ObjectOnly,
     tap::{
         InteractionType, TapSigner,
@@ -275,7 +275,7 @@ struct ProcessPaymentRequest {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn process_payment<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -402,7 +402,7 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn process_payment_rate_limited<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,

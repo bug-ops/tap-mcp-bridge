@@ -11,7 +11,7 @@ use crate::{
         merchant_io,
     },
     merchant::MerchantApi,
-    security::{LoopbackPolicy, is_named_loopback, redact_consumer_id},
+    security::{LoopbackPolicy, is_named_loopback, log_url, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -98,7 +98,7 @@ pub struct BrowseResult {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "checkout"))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "checkout"))]
 pub async fn checkout_with_tap<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -169,7 +169,7 @@ pub async fn checkout_with_tap<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "browse"))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "browse"))]
 pub async fn browse_merchant<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,

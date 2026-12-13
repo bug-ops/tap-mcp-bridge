@@ -235,6 +235,44 @@ impl AuditEvent {
     }
 }
 
+/// Returns a client-supplied URL as it may be written to a log: scheme, host, port and path.
+///
+/// Userinfo and query are dropped, so that they never reach a log. A value that is not a URL with
+/// a host is replaced whole, and so is one with an `@` that does not clearly end its userinfo: an
+/// unencoded `/`, `\`, `?` or `#` in a password ends the authority early, which leaves parts of
+/// the userinfo in the host and path. Record the result as a `str` field: formatters then escape it
+/// in text output and store it unquoted in JSON.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::security::log_url;
+///
+/// assert_eq!(
+///     log_url("https://user:secret@shop.example/api?token=t"),
+///     "https://shop.example/api"
+/// );
+/// assert_eq!(log_url("user:secret@shop"), "<unparsable URL>");
+/// ```
+#[must_use]
+pub fn log_url(input: &str) -> String {
+    let shown = url::Url::parse(input).ok().and_then(|url| {
+        // Without a host, userinfo is read as part of the path.
+        let host = url.host_str()?;
+        let has_userinfo = !url.username().is_empty() || url.password().is_some();
+        let stray_at = [Some(url.path()), url.query(), url.fragment()]
+            .into_iter()
+            .flatten()
+            .any(|part| part.contains('@'));
+        if input.contains('@') && (!has_userinfo || stray_at) {
+            return None;
+        }
+        let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+        Some(format!("{}://{host}{port}{}", url.scheme(), url.path()))
+    });
+    shown.unwrap_or_else(|| "<unparsable URL>".to_owned())
+}
+
 /// Logs audit event to tracing with target "audit".
 ///
 /// Audit logs use a special target for easy filtering and routing
@@ -653,5 +691,33 @@ mod tests {
         assert!(error.contains("XXXX-XXXX-XXXX-XXXX"), "Card should be redacted");
         assert!(!error.contains("1234-5678-9012-3456"), "Original card should be gone");
         assert!(error.contains("network timeout"), "Safe parts should remain");
+    }
+
+    #[test]
+    fn test_log_url_withholds_userinfo_that_ends_the_authority_early() {
+        for url in [
+            "https://user:/secret@shop.example",
+            r"https://user:\secret@shop.example",
+            "https://user:?secret@shop.example",
+            "https://user:#secret@shop.example",
+            "https://user:12/secret@shop.example",
+            "https://user:p@secret/more@shop.example",
+            "https://user:p@secret?more@shop.example",
+        ] {
+            assert_eq!(log_url(url), "<unparsable URL>", "{url}");
+        }
+    }
+
+    #[test]
+    fn test_log_url_keeps_scheme_host_port_and_path_only() {
+        let cases = [
+            ("https://u:p@m.example:8443/a?q=1#f", "https://m.example:8443/a"),
+            ("https://m.example/a\nb", "https://m.example/ab"),
+            ("u:p@m.example", "<unparsable URL>"),
+            ("https://u:p@x\n2026 INFO forged", "<unparsable URL>"),
+        ];
+        for (url, shown) in cases {
+            assert_eq!(log_url(url), shown, "{url}");
+        }
     }
 }

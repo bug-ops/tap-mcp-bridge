@@ -16,7 +16,7 @@ use crate::{
         models::{Address, Order},
     },
     merchant::MerchantApi,
-    security::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -115,7 +115,7 @@ struct CreateOrderRequest {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn create_order<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -199,7 +199,7 @@ pub async fn create_order<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn get_order<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,

@@ -6,8 +6,6 @@ WORKDIR /app
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
-    pkg-config \
-    libssl-dev \
     perl \
     make \
     && rm -rf /var/lib/apt/lists/*
@@ -26,7 +24,7 @@ RUN mkdir -p tap-mcp-bridge/src tap-mcp-bridge/benches && \
     echo "fn main() {}" > tap-mcp-server/src/main.rs
 
 # Build dependencies
-RUN cargo build --release --bin tap-mcp-server
+RUN cargo build --locked --release --bin tap-mcp-server
 
 # Remove dummy files
 RUN rm -rf tap-mcp-bridge/src tap-mcp-bridge/benches tap-mcp-server/src
@@ -39,7 +37,7 @@ COPY tap-mcp-server/src tap-mcp-server/src
 # Build the actual application
 # Touch main.rs and lib.rs to force rebuild
 RUN touch tap-mcp-server/src/main.rs tap-mcp-bridge/src/lib.rs && \
-    cargo build --release --bin tap-mcp-server
+    cargo build --locked --release --bin tap-mcp-server
 
 # Runtime stage
 FROM debian:bookworm-slim AS runtime

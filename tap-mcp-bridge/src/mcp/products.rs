@@ -16,7 +16,7 @@ use crate::{
         models::{Product, ProductCatalog},
     },
     merchant::MerchantApi,
-    security::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -102,7 +102,7 @@ pub struct GetProductParams {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn get_products<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -195,7 +195,7 @@ pub async fn get_products<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), product_id = %params.product_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), product_id = %params.product_id))]
 pub async fn get_product<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,

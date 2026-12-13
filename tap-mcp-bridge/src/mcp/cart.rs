@@ -16,7 +16,7 @@ use crate::{
         models::CartState,
     },
     merchant::MerchantApi,
-    security::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -105,7 +105,7 @@ struct UpdateCartItemRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn add_to_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -145,7 +145,7 @@ pub async fn add_to_cart<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id))]
 pub async fn get_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -179,7 +179,7 @@ pub async fn get_cart<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
 pub async fn update_cart_item<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -215,7 +215,7 @@ pub async fn update_cart_item<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
 pub async fn remove_from_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
