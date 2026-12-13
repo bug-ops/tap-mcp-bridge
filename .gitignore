@@ -21,6 +21,9 @@
 *.profraw
 *.profdata
 
+# cargo-mutants output
+mutants.out*/
+
 # Miri artifacts
 .miri_cache/
 

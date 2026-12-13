@@ -51,6 +51,11 @@ command = "cargo"
 args = ["miri", "test"]
 toolchain = "nightly"
 
+[tasks.mutants]
+description = "Mutation-test the crypto critical paths (scope in .cargo/mutants.toml)"
+command = "cargo"
+args = ["mutants"]
+
 [tasks.doc]
 description = "Build documentation"
 command = "cargo"

@@ -21,6 +21,7 @@ COPY tap-mcp-server/Cargo.toml tap-mcp-server/Cargo.toml
 RUN mkdir -p tap-mcp-bridge/src tap-mcp-bridge/benches && \
     echo "pub fn dummy() {}" > tap-mcp-bridge/src/lib.rs && \
     echo "fn main() {}" > tap-mcp-bridge/benches/observability_overhead.rs && \
+    echo "fn main() {}" > tap-mcp-bridge/benches/tap_critical_paths.rs && \
     mkdir -p tap-mcp-server/src && \
     echo "fn main() {}" > tap-mcp-server/src/main.rs
 

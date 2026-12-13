@@ -55,6 +55,10 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 name = "observability_overhead"
 harness = false
 
+[[bench]]
+name = "tap_critical_paths"
+harness = false
+
 [features]
 default = []
 
