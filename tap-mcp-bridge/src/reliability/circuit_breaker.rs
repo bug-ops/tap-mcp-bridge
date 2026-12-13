@@ -356,15 +356,20 @@ impl CircuitBreaker {
 
     /// Records a successful operation.
     ///
-    /// In `HalfOpen` state, increments success count and transitions to Closed
-    /// if success threshold is reached. In other states, this is a no-op.
+    /// In Closed state, resets the failure count so that only consecutive failures
+    /// open the circuit. In `HalfOpen` state, increments success count and
+    /// transitions to Closed if success threshold is reached.
     fn record_success(&self) {
         self.success_count.fetch_add(1, Ordering::Relaxed);
 
-        if self.state() == CircuitState::HalfOpen
-            && self.success_count.load(Ordering::Relaxed) >= self.config.success_threshold
-        {
-            self.transition_to_closed();
+        match self.state() {
+            CircuitState::Closed => self.failure_count.store(0, Ordering::Relaxed),
+            CircuitState::HalfOpen
+                if self.success_count.load(Ordering::Relaxed) >= self.config.success_threshold =>
+            {
+                self.transition_to_closed();
+            }
+            CircuitState::HalfOpen | CircuitState::Open => {}
         }
     }
 
@@ -621,6 +626,18 @@ mod tests {
         // Second call fails, should reopen circuit
         let _ = breaker.call(|| async { Err::<String, _>("failure") }).await;
         assert_eq!(breaker.state(), CircuitState::Open);
+    }
+
+    #[tokio::test]
+    async fn test_isolated_failures_among_successes_stay_closed() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig::default());
+
+        for _ in 0..5 {
+            let _ = breaker.call(|| async { Err::<String, _>("failure") }).await;
+            let _ = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
+        }
+
+        assert_eq!(breaker.state(), CircuitState::Closed);
     }
 
     #[tokio::test]
