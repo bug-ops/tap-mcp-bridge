@@ -750,7 +750,7 @@ fn reject_reserved_header(name: &str) -> Result<()> {
 }
 
 /// Pagination style used by merchant.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaginationStyle {
     /// Page-based pagination (`page`, `per_page`).

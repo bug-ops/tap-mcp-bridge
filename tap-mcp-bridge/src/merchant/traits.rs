@@ -59,6 +59,12 @@ pub trait MerchantApi: Send + Sync {
         None
     }
 
+    /// Returns how this merchant pages through lists.
+    #[expect(clippy::todo, reason = "signature stub for #389")]
+    fn pagination(&self) -> crate::merchant::PaginationStyle {
+        todo!("#389")
+    }
+
     /// Returns the request transformer (if any custom transformation needed).
     fn request_transformer(&self) -> Option<&dyn RequestTransformer> {
         None

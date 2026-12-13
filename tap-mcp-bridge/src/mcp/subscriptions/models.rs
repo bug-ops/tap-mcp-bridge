@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{BridgeError, Result},
@@ -281,8 +281,7 @@ pub enum UsageAction {
 }
 
 /// Current usage summary for a subscription.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(from = "UsageSummaryWire")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageSummary {
     /// Subscription ID.
     pub subscription_id: SubscriptionId,
@@ -293,13 +292,13 @@ pub struct UsageSummary {
     /// Usage by metric.
     pub metrics: Vec<MetricUsage>,
     /// Estimated charges for current usage.
-    ///
-    /// Its currency is the `currency` of the wire form, which every metric charge shares.
-    pub estimated_charges: Money,
+    pub estimated_charges: Decimal,
+    /// Currency of every amount in this document.
+    pub currency: CurrencyCode,
 }
 
 /// Usage for a single metric.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetricUsage {
     /// Metric identifier.
     pub metric_id: String,
@@ -312,83 +311,16 @@ pub struct MetricUsage {
     /// Overage quantity (usage - included).
     pub overage: Option<u64>,
     /// Charges for this metric.
-    pub charges: Money,
+    pub charges: Decimal,
 }
 
-#[derive(Serialize, Deserialize)]
-struct UsageSummaryWire {
-    subscription_id: SubscriptionId,
-    period_start: DateTime<Utc>,
-    period_end: DateTime<Utc>,
-    metrics: Vec<MetricUsageWire>,
-    estimated_charges: Decimal,
-    currency: CurrencyCode,
-}
-
-#[derive(Serialize, Deserialize)]
-struct MetricUsageWire {
-    metric_id: String,
-    metric_name: String,
-    current_usage: u64,
-    included: Option<u64>,
-    overage: Option<u64>,
-    charges: Decimal,
-}
-
-impl From<UsageSummaryWire> for UsageSummary {
-    fn from(wire: UsageSummaryWire) -> Self {
-        let currency = wire.currency;
-        let metrics = wire
-            .metrics
-            .into_iter()
-            .map(|metric| MetricUsage {
-                metric_id: metric.metric_id,
-                metric_name: metric.metric_name,
-                current_usage: metric.current_usage,
-                included: metric.included,
-                overage: metric.overage,
-                charges: Money::new(metric.charges, currency.clone()),
-            })
-            .collect();
-        Self {
-            subscription_id: wire.subscription_id,
-            period_start: wire.period_start,
-            period_end: wire.period_end,
-            metrics,
-            estimated_charges: Money::new(wire.estimated_charges, currency),
-        }
-    }
-}
-
-/// Fails with [`BridgeError::CurrencyMismatch`] rather than write a document that would give a
-/// charge the wrong currency.
-impl Serialize for UsageSummary {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let currency = self.estimated_charges.currency();
-        let metrics = self
-            .metrics
-            .iter()
-            .map(|metric| {
-                Ok(MetricUsageWire {
-                    metric_id: metric.metric_id.clone(),
-                    metric_name: metric.metric_name.clone(),
-                    current_usage: metric.current_usage,
-                    included: metric.included,
-                    overage: metric.overage,
-                    charges: metric.charges.amount_in(currency)?,
-                })
-            })
-            .collect::<Result<_>>()
-            .map_err(S::Error::custom)?;
-        UsageSummaryWire {
-            subscription_id: self.subscription_id.clone(),
-            period_start: self.period_start,
-            period_end: self.period_end,
-            metrics,
-            estimated_charges: self.estimated_charges.amount(),
-            currency: currency.clone(),
-        }
-        .serialize(serializer)
+impl UsageSummary {
+    /// Returns `amount` in the currency of this document.
+    #[must_use]
+    #[expect(clippy::todo, reason = "signature stub for #392")]
+    pub fn money(&self, amount: Decimal) -> Money {
+        let _ = amount;
+        todo!("#392")
     }
 }
 

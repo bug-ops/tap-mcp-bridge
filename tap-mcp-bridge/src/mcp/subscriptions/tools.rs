@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
+use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
 use super::{
@@ -244,30 +244,29 @@ pub struct PreviewProrationParams {
 // ============================================================================
 
 /// Proration preview response.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(from = "ProrationPreviewWire")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProrationPreview {
     /// Credit for unused time on current plan.
-    pub credit_amount: Money,
+    pub credit_amount: Decimal,
     /// Charge for new plan prorated.
-    pub charge_amount: Money,
+    pub charge_amount: Decimal,
     /// Net amount (charge - credit).
-    ///
-    /// Its currency is the `currency` of the wire form, which every other amount shares.
-    pub net_amount: Money,
+    pub net_amount: Decimal,
     /// When proration would apply.
     pub effective_date: DateTime<Utc>,
+    /// Currency of every amount in this document.
+    pub currency: CurrencyCode,
     /// Line items breakdown.
     pub line_items: Vec<ProrationLineItem>,
 }
 
 /// Single line item in proration preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProrationLineItem {
     /// Item description.
     pub description: String,
     /// Item amount.
-    pub amount: Money,
+    pub amount: Decimal,
     /// Item quantity.
     pub quantity: Option<u32>,
     /// Period start.
@@ -276,78 +275,13 @@ pub struct ProrationLineItem {
     pub period_end: DateTime<Utc>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct ProrationPreviewWire {
-    credit_amount: Decimal,
-    charge_amount: Decimal,
-    net_amount: Decimal,
-    effective_date: DateTime<Utc>,
-    currency: CurrencyCode,
-    line_items: Vec<ProrationLineItemWire>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ProrationLineItemWire {
-    description: String,
-    amount: Decimal,
-    quantity: Option<u32>,
-    period_start: DateTime<Utc>,
-    period_end: DateTime<Utc>,
-}
-
-impl From<ProrationPreviewWire> for ProrationPreview {
-    fn from(wire: ProrationPreviewWire) -> Self {
-        let currency = wire.currency;
-        let money = |amount| Money::new(amount, currency.clone());
-        let line_items = wire
-            .line_items
-            .into_iter()
-            .map(|item| ProrationLineItem {
-                description: item.description,
-                amount: money(item.amount),
-                quantity: item.quantity,
-                period_start: item.period_start,
-                period_end: item.period_end,
-            })
-            .collect();
-        Self {
-            credit_amount: money(wire.credit_amount),
-            charge_amount: money(wire.charge_amount),
-            net_amount: money(wire.net_amount),
-            effective_date: wire.effective_date,
-            line_items,
-        }
-    }
-}
-
-/// Fails with [`BridgeError::CurrencyMismatch`](crate::BridgeError::CurrencyMismatch) rather than
-/// write a document that would give an amount the wrong currency.
-impl Serialize for ProrationPreview {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let currency = self.net_amount.currency();
-        let amount = |money: &Money| money.amount_in(currency).map_err(S::Error::custom);
-        let line_items = self
-            .line_items
-            .iter()
-            .map(|item| {
-                Ok(ProrationLineItemWire {
-                    description: item.description.clone(),
-                    amount: amount(&item.amount)?,
-                    quantity: item.quantity,
-                    period_start: item.period_start,
-                    period_end: item.period_end,
-                })
-            })
-            .collect::<std::result::Result<_, S::Error>>()?;
-        ProrationPreviewWire {
-            credit_amount: amount(&self.credit_amount)?,
-            charge_amount: amount(&self.charge_amount)?,
-            net_amount: self.net_amount.amount(),
-            effective_date: self.effective_date,
-            currency: currency.clone(),
-            line_items,
-        }
-        .serialize(serializer)
+impl ProrationPreview {
+    /// Returns `amount` in the currency of this document.
+    #[must_use]
+    #[expect(clippy::todo, reason = "signature stub for #392")]
+    pub fn money(&self, amount: Decimal) -> Money {
+        let _ = amount;
+        todo!("#392")
     }
 }
 
@@ -957,7 +891,7 @@ mod tests {
             }))
         };
 
-        assert_eq!(preview("usd").unwrap().net_amount.currency().as_str(), "USD");
+        assert_eq!(preview("usd").unwrap().currency.as_str(), "USD");
         assert!(preview("dollars").is_err());
     }
 

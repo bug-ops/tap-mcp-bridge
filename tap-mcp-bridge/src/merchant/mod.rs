@@ -25,7 +25,7 @@ pub use subscription_config::{
 };
 pub use subscription_traits::{
     DefaultSubscriptionEndpointResolver, DefaultSubscriptionMerchant, PlanQueryParams,
-    SubscriptionEndpointResolver, SubscriptionMerchantApi,
+    SubscriptionDocument, SubscriptionEndpointResolver, SubscriptionMerchantApi,
 };
 pub use traits::{
     EndpointResolver, FieldMapper, MerchantApi, RequestTransformer, ResponseTransformer,

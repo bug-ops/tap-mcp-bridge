@@ -11,7 +11,10 @@ use crate::{
         models::{PlanCatalog, SubscriptionPlan, UsageSummary},
         tools::ProrationPreview,
     },
-    merchant::traits::MerchantApi,
+    merchant::{
+        SubscriptionMerchantConfig, SubscriptionSettings,
+        traits::{FieldMapper, MerchantApi},
+    },
 };
 
 /// URL-encode a string for use in query parameters.
@@ -56,6 +59,13 @@ pub trait SubscriptionMerchantApi: MerchantApi + private::Sealed {
     /// Returns the subscription endpoint resolver.
     fn subscription_endpoints(&self) -> &dyn SubscriptionEndpointResolver;
 
+    /// Returns the field mapper of one subscription document: responses go through the document's
+    /// table and then the base response table, requests through the base request table alone.
+    fn subscription_fields(&self, document: SubscriptionDocument) -> &dyn FieldMapper;
+
+    /// Returns the subscription capabilities and limits of the merchant.
+    fn subscription_settings(&self) -> &SubscriptionSettings;
+
     /// Converts merchant plan catalog to standard format.
     ///
     /// # Errors
@@ -90,6 +100,28 @@ pub trait SubscriptionMerchantApi: MerchantApi + private::Sealed {
     ///
     /// Returns error if conversion fails.
     fn to_standard_proration(&self, preview: Self::ProrationPreview) -> Result<ProrationPreview>;
+}
+
+/// Response document of the subscription API that has its own field table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscriptionDocument {
+    /// Plan catalog and single plan.
+    Plan,
+    /// Subscription.
+    Subscription,
+    /// Usage summary.
+    Usage,
+    /// Proration preview.
+    Proration,
+}
+
+impl SubscriptionDocument {
+    /// Returns the field names that occur at any depth in the standard response of this document.
+    #[must_use]
+    #[expect(clippy::todo, reason = "signature stub for #389")]
+    pub fn standard_fields(self) -> &'static [&'static str] {
+        todo!("#389")
+    }
 }
 
 /// Resolves subscription-specific API endpoints.
@@ -164,6 +196,18 @@ impl DefaultSubscriptionMerchant {
     pub fn new(base: crate::merchant::DefaultMerchant) -> Self {
         Self { base }
     }
+
+    /// Creates a subscription merchant from its configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BridgeError::MerchantConfigError`](crate::BridgeError::MerchantConfigError) if
+    /// [`SubscriptionMerchantConfig::validate`] rejects the configuration.
+    #[expect(clippy::todo, reason = "signature stub for #389")]
+    pub fn with_config(config: SubscriptionMerchantConfig) -> Result<Self> {
+        drop(config);
+        todo!("#389")
+    }
 }
 
 impl MerchantApi for DefaultSubscriptionMerchant {
@@ -177,7 +221,7 @@ impl MerchantApi for DefaultSubscriptionMerchant {
         self.base.endpoint_resolver()
     }
 
-    fn field_mapper(&self) -> &dyn crate::merchant::FieldMapper {
+    fn field_mapper(&self) -> &dyn FieldMapper {
         self.base.field_mapper()
     }
 
@@ -293,6 +337,16 @@ impl SubscriptionMerchantApi for DefaultSubscriptionMerchant {
 
     fn subscription_endpoints(&self) -> &dyn SubscriptionEndpointResolver {
         &DefaultSubscriptionEndpointResolver
+    }
+
+    #[expect(clippy::todo, reason = "signature stub for #389")]
+    fn subscription_fields(&self, _document: SubscriptionDocument) -> &dyn FieldMapper {
+        todo!("#389")
+    }
+
+    #[expect(clippy::todo, reason = "signature stub for #389")]
+    fn subscription_settings(&self) -> &SubscriptionSettings {
+        todo!("#389")
     }
 
     fn to_standard_plan_catalog(&self, catalog: Self::PlanCatalog) -> Result<PlanCatalog> {
