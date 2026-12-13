@@ -1,6 +1,6 @@
 # Spec 012 — `tap` Subsystem: RFC 9421 Signatures, JWK/JWT, ACRO/APC
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -8,7 +8,7 @@
 subsystem-coverage gap identified against `.claude/rules/continuous-improvement.md`
 § Project Subsystems (the 11 pre-existing specs are individual bug-fix/finding
 specs, not subsystem-level documentation)
-**Source**: `tap-mcp-bridge/src/tap/{mod,signer,verifier,jwk,jwt,acro,apc}.rs`
+**Source**: `tap-mcp-bridge/src/tap/{mod,signer,target,verifier,jwk,jwt,acro,apc}.rs`
 
 > [!note]
 > This spec describes the `tap` module **as currently implemented**. It is not a
@@ -55,7 +55,8 @@ including replay protection.
 | `TapSigner` | Holds the agent's Ed25519 signing key and identity; the sole signing entry point | `signing_key: SigningKey`, `agent_id: String`, `agent_directory: Arc<str>` |
 | `TapSignature` | Output of `sign_request` — the four TAP HTTP headers | `signature`, `signature_input`, `agent_directory`, `nonce` |
 | `InteractionType` | Distinguishes browse vs. checkout interactions for the `tag` signature parameter | `Browse` → `"agent-browser-auth"`, `Checkout` → `"agent-payer-auth"` |
-| `TapVerifier` | Validates inbound signed requests and tracks replay state | `nonce_cache: Arc<Mutex<NonceCache>>` |
+| `TapVerifier` | Validates inbound signed requests and tracks replay state | `nonce_cache: Arc<Mutex<NonceCache>>`; the cache is a `HashSet` of nonces plus a `BTreeSet<(expires, nonce)>` |
+| `RequestTarget` | The signed parts of a request URL, built only from a parsed `Url` | `authority` (host, plus the port when it is not the scheme default), `path`, `query` (`?` alone when there is none) |
 | `Jwk` / `Jwks` | Public key material for the agent directory endpoint | `kty, crv, x, kid, alg, key_use`; `Jwks.keys: Vec<Jwk>` |
 | `IdTokenClaims` / `IdToken` | JWT proving consumer identity to the merchant | `sub, iss, aud, exp, iat, nonce, agent_directory` |
 | `Acro` | Agentic Consumer Recognition Object — consumer/device context, signed | `nonce, id_token, contextual_data, kid, alg, signature` |
@@ -67,19 +68,21 @@ including replay protection.
 
 | ID | Requirement | Priority |
 |----|------------|----------|
-| FR-1 | WHEN `TapSigner::sign_request` is called with method, authority, path, body, and an `InteractionType` THE SYSTEM SHALL produce a `TapSignature` whose `signature_input` covers `@method`, `@authority`, `@path`, `content-digest`, `created`, `expires`, `nonce`, `keyid`, `alg`, and `tag`, per RFC 9421 | must |
+| FR-1 | WHEN `TapSigner::sign_request` is called with method, `RequestTarget`, body, and an `InteractionType` THE SYSTEM SHALL produce a `TapSignature` whose `signature_input` covers, in this order, `@method`, `@authority`, `@path`, `@query` and `content-digest`, with the parameters `created`, `expires`, `keyid`, `alg`, `nonce` and `tag`, per RFC 9421 | must |
 | FR-2 | WHEN a signature is generated THE SYSTEM SHALL set `expires - created` to at most `TAP_MAX_VALIDITY_WINDOW_SECS` (480s / 8 minutes), per TAP's maximum validity window requirement | must |
 | FR-3 | WHEN `TapSigner::generate_jwks` is called THE SYSTEM SHALL derive `kid` as the RFC 7638 JWK thumbprint of the agent's Ed25519 public key | must |
 | FR-4 | WHEN `TapVerifier::verify_request` is called with a validly signed request that reuses a nonce already present and unexpired in the nonce cache THE SYSTEM SHALL reject the request with `BridgeError::ReplayAttack` | must |
 | FR-5 | WHEN the nonce cache is at capacity and a new nonce must be recorded THE SYSTEM SHALL reject the request with `BridgeError::ReplayCacheSaturated` rather than evict an unexpired entry to make room (fail-closed; see [[008-replay-cache-lru-eviction]] for the incident this behavior resolves) | must |
 | FR-6 | WHEN `TapSigner::generate_acro` or `generate_apc` is called THE SYSTEM SHALL compute the signature over the canonical JSON of all fields except `signature` itself, and set `kid` to the same RFC 7638 thumbprint used in FR-3 | must |
 | FR-7 | WHEN a `CardData`/`BankAccountData` value is formatted via `{:?}` (`Debug`) THE SYSTEM SHALL redact the PAN/CVV/account/routing numbers, showing at most the last 4 digits | must |
-| FR-8 | WHEN a `CardData`/`BankAccountData`/`DigitalWalletData` value is dropped THE SYSTEM SHALL zero its memory (`zeroize()`) | must |
+| FR-8 | WHEN a `CardData`/`BankAccountData`/`DigitalWalletData` value is dropped THE SYSTEM SHALL zero the card number and CVV, the account and routing numbers, and the wallet token (`ZeroizeOnDrop` derive; the other fields are skipped) | must |
 | FR-9 | WHEN a TAP request of the `mcp` layer carries an ACRO THE SYSTEM SHALL use one nonce for the ID token `nonce` claim, the ACRO `nonce` and the `Signature-Input` nonce, and a new nonce for every attempt | must |
 | FR-10 | WHEN a TAP request of the `mcp` layer carries an APC THE SYSTEM SHALL use the same nonce for the APC and for the `Signature-Input` | must |
 | FR-11 | WHEN `verify_request` processes a request THE SYSTEM SHALL record the nonce only after the signature has been verified, so that forged requests consume no replay-cache capacity | must |
 | FR-12 | WHEN `created` is later than now plus `CLOCK_SKEW_TOLERANCE_SECS` (60 s), `expires` is earlier than `created`, or `expires` is not representable as a timestamp THE SYSTEM SHALL reject the request with `BridgeError::CryptoError` without panicking | must |
 | FR-13 | WHEN `PaymentMethodParams` is converted to a `PaymentMethod` THE SYSTEM SHALL validate card expiry and bank account type into typed values, reject malformed input without echoing it, and expose no public `Serialize` implementation on payment data | must |
+| FR-14 | WHEN a request is signed or verified THE SYSTEM SHALL take authority, path and query from a `&RequestTarget` (`TapSigner::sign_request`, `TapVerifier::verify_request`, `RateLimitedSigner::sign_request` and `sign_request_blocking`), so that the signed values are those of a parsed URL | must |
+| FR-15 | WHEN the nonce cache sweeps expired entries THE SYSTEM SHALL visit only the expired ones (a set for the replay lookup and the same nonces ordered by `expires`), and SHALL keep a nonce whose `expires` equals now minus the clock skew tolerance | must |
 
 ## 4. Non-Functional Requirements
 
@@ -119,7 +122,7 @@ including replay protection.
 
 - `[NEEDS CLARIFICATION: is RSA-PSS-SHA256 support (spec 009) still planned, and if so, does it require a breaking change to TapSigner's single-algorithm design, or an additive enum-based signer?]`
 
-Open gaps tracked as issues: the signature base does not match the sent request for non-default ports, query strings and base paths (#349); signatures, ID tokens and ACRO have no post-quantum option (#348); APC key wrapping is RSA-OAEP-256 only (#347); `PaymentMethodParams` derives `Debug` over card data and is not wiped on every path (#358); the replay-cache sweep is O(n) under a global lock (#360); short RSA keys and zeroization are not covered by tests (#368).
+Open gaps tracked as issues: signatures, ID tokens and ACRO have no post-quantum option (#348); APC key wrapping is RSA-OAEP-256 only (#347); `PaymentMethodParams` derives `Debug` over card data and is not wiped on every path, and `DigitalWalletData` derives `Debug` over `wallet_token` (#358).
 
 ## 8. See Also
 

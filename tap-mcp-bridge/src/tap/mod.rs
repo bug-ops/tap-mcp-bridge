@@ -23,8 +23,9 @@
 //!
 //! Per TAP specification, signatures cover these components:
 //! - `@method`: HTTP method (e.g., POST, GET)
-//! - `@authority`: Target merchant domain
+//! - `@authority`: Target merchant host, with the port when it is not the default
 //! - `@path`: Request path
+//! - `@query`: Request query, `?` alone when there is none
 //! - `content-digest`: SHA-256 hash of request body
 //!
 //! # TAP Required Parameters
@@ -43,17 +44,18 @@
 //!
 //! ```rust
 //! use ed25519_dalek::SigningKey;
-//! use tap_mcp_bridge::tap::{InteractionType, TapSigner};
+//! use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
+//! use url::Url;
 //!
-//! # fn example() -> tap_mcp_bridge::error::Result<()> {
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
 //!
 //! // Generate signature for checkout operation
+//! let url = Url::parse("https://merchant.com/checkout")?;
 //! let signature = signer.sign_request(
 //!     "POST",
-//!     "merchant.com",
-//!     "/checkout",
+//!     &RequestTarget::try_from(&url)?,
 //!     b"request body",
 //!     InteractionType::Checkout,
 //! )?;
@@ -177,6 +179,19 @@ pub(crate) const TAP_MAX_VALIDITY_WINDOW_SECS: u64 = 480;
 /// due to minor clock differences.
 pub(crate) const CLOCK_SKEW_TOLERANCE_SECS: u64 = 60;
 
+/// Minimum RSA modulus size (TAP requires at least 2048 bits).
+const MIN_RSA_KEY_BITS: usize = 2048;
+
+/// Rejects an RSA key shorter than [`MIN_RSA_KEY_BITS`].
+pub(crate) fn ensure_rsa_key_bits(bits: usize) -> Result<()> {
+    if bits < MIN_RSA_KEY_BITS {
+        return Err(BridgeError::CryptoError(format!(
+            "RSA key must be at least {MIN_RSA_KEY_BITS} bits (got {bits})"
+        )));
+    }
+    Ok(())
+}
+
 /// Canonical JSON of a signed object's fields, excluding its `signature`.
 fn canonical_json<T: Serialize>(object: &str, unsigned: &T) -> Result<String> {
     serde_json::to_string(unsigned)
@@ -197,9 +212,13 @@ pub mod jwe;
 pub mod jwk;
 pub mod jwt;
 pub mod signer;
+mod target;
 pub mod verifier;
 
 pub use signer::{InteractionType, TapSigner};
+pub use target::RequestTarget;
+#[cfg(test)]
+pub(crate) use target::test_target;
 pub use verifier::TapVerifier;
 
 #[cfg(test)]

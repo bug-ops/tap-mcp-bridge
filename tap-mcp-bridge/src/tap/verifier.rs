@@ -1,7 +1,7 @@
 //! TAP signature verification using RFC 9421 HTTP Message Signatures.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -12,7 +12,10 @@ use tracing::{debug, instrument, warn};
 
 use crate::{
     error::{BridgeError, Result},
-    tap::{CLOCK_SKEW_TOLERANCE_SECS, TAP_MAX_VALIDITY_WINDOW_SECS, signer::TapSigner},
+    tap::{
+        CLOCK_SKEW_TOLERANCE_SECS, RequestTarget, TAP_MAX_VALIDITY_WINDOW_SECS,
+        signer::{SignatureParams, TapSigner},
+    },
 };
 
 /// Default replay-cache capacity when the caller passes `0`.
@@ -30,8 +33,11 @@ const DEFAULT_NONCE_CACHE_CAPACITY: usize = 1000;
 /// would create a replay-protection bypass.
 #[derive(Debug)]
 struct NonceCache {
-    /// Nonce → signature `expires` timestamp (seconds since UNIX epoch).
-    entries: HashMap<String, u64>,
+    /// Nonces seen, for the replay lookup.
+    entries: HashSet<Arc<str>>,
+    /// The same nonces ordered by signature `expires` (seconds since UNIX epoch), so that a sweep
+    /// visits only the expired ones.
+    expiries: BTreeSet<(u64, Arc<str>)>,
     /// Hard ceiling on `entries.len()`.
     capacity: usize,
 }
@@ -43,7 +49,7 @@ impl NonceCache {
         } else {
             capacity
         };
-        Self { entries: HashMap::new(), capacity }
+        Self { entries: HashSet::new(), expiries: BTreeSet::new(), capacity }
     }
 
     /// TTL-driven sweep: drop every nonce whose signature is no longer
@@ -51,7 +57,11 @@ impl NonceCache {
     fn sweep_expired(&mut self, now: u64) {
         let cutoff = now.saturating_sub(CLOCK_SKEW_TOLERANCE_SECS);
         let before = self.entries.len();
-        self.entries.retain(|_, expires| *expires >= cutoff);
+        while self.expiries.first().is_some_and(|(expires, _)| *expires < cutoff) {
+            if let Some((_, nonce)) = self.expiries.pop_first() {
+                self.entries.remove(&nonce);
+            }
+        }
         let evicted = before - self.entries.len();
         if evicted > 0 {
             debug!(evicted, remaining = self.entries.len(), "Swept expired replay nonces");
@@ -66,7 +76,7 @@ impl NonceCache {
     /// - `Err(ReplayCacheSaturated)` if the cache is full of unexpired entries.
     /// - `Ok(())` once `nonce` has been inserted.
     fn check_and_insert(&mut self, nonce: &str, expires: u64) -> Result<()> {
-        if self.entries.contains_key(nonce) {
+        if self.entries.contains(nonce) {
             return Err(BridgeError::ReplayAttack);
         }
         if self.entries.len() >= self.capacity {
@@ -77,7 +87,10 @@ impl NonceCache {
             );
             return Err(BridgeError::ReplayCacheSaturated);
         }
-        self.entries.insert(nonce.to_owned(), expires);
+        let nonce: Arc<str> = Arc::from(nonce);
+        if self.entries.insert(Arc::clone(&nonce)) {
+            self.expiries.insert((expires, nonce));
+        }
         Ok(())
     }
 }
@@ -124,8 +137,7 @@ impl TapVerifier {
     /// # Arguments
     ///
     /// * `method` - HTTP method (e.g., "POST")
-    /// * `authority` - HTTP authority (e.g., "merchant.com")
-    /// * `path` - HTTP path (e.g., "/checkout")
+    /// * `target` - Authority, path and query of the request URL
     /// * `body` - Request body
     /// * `signature_header` - `Signature` header value
     /// * `signature_input_header` - `Signature-Input` header value
@@ -135,23 +147,18 @@ impl TapVerifier {
     ///
     /// Returns error if verification fails for any reason (invalid signature,
     /// expired, replay detected, etc.).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "RFC 9421 verification requires many parameters"
-    )]
-    #[instrument(skip(self, body, verifying_key), fields(method, authority, path))]
+    #[instrument(skip(self, body, target, verifying_key))]
     pub fn verify_request(
         &self,
         method: &str,
-        authority: &str,
-        path: &str,
+        target: &RequestTarget,
         body: &[u8],
         signature_header: &str,
         signature_input_header: &str,
         verifying_key: &VerifyingKey,
     ) -> Result<()> {
         // 1. Parse Signature-Input
-        // Format: sig1=("@method" "@authority" "@path"
+        // Format: sig1=("@method" "@authority" "@path" "@query"
         // "content-digest");created=...;expires=...;nonce=...;tag=...
         let input = signature_input_header.trim();
         if !input.starts_with("sig1=(") {
@@ -229,17 +236,9 @@ impl TapVerifier {
         // Note: In a full implementation we would parse the list of covered components.
         // For TAP, we enforce specific components.
 
-        let signature_base = TapSigner::build_signature_base(
-            method,
-            authority,
-            path,
-            &content_digest,
-            created,
-            expires,
-            &nonce,
-            keyid,
-            tag,
-        );
+        let params = SignatureParams { created, expires, keyid, nonce: &nonce, tag };
+        let signature_base =
+            TapSigner::build_signature_base(method, target, &content_digest, params);
 
         // 4. Verify signature
         // Extract base64 signature from header: sig1=:...:
@@ -314,7 +313,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
-    use crate::tap::signer::InteractionType;
+    use crate::tap::{signer::InteractionType, test_target as target};
 
     #[test]
     fn test_verify_valid_signature() {
@@ -324,18 +323,14 @@ mod tests {
         let verifier = TapVerifier::new(100);
 
         let method = "POST";
-        let authority = "merchant.com";
-        let path = "/checkout";
+        let target = target("https://merchant.com/checkout");
         let body = b"test";
 
-        let sig = signer
-            .sign_request(method, authority, path, body, InteractionType::Checkout)
-            .unwrap();
+        let sig = signer.sign_request(method, &target, body, InteractionType::Checkout).unwrap();
 
         let result = verifier.verify_request(
             method,
-            authority,
-            path,
+            &target,
             body,
             &sig.signature,
             &sig.signature_input,
@@ -353,7 +348,12 @@ mod tests {
         let verifier = TapVerifier::new(100);
 
         let sig = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
 
         // First verification should succeed
@@ -361,8 +361,7 @@ mod tests {
             verifier
                 .verify_request(
                     "POST",
-                    "merchant.com",
-                    "/checkout",
+                    &target("https://merchant.com/checkout"),
                     b"test",
                     &sig.signature,
                     &sig.signature_input,
@@ -374,8 +373,7 @@ mod tests {
         // Second verification with same nonce should fail
         let result = verifier.verify_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test",
             &sig.signature,
             &sig.signature_input,
@@ -403,8 +401,7 @@ mod tests {
         let verify = |sig: &crate::tap::signer::TapSignature| {
             verifier.verify_request(
                 "POST",
-                "merchant.com",
-                "/checkout",
+                &target("https://merchant.com/checkout"),
                 b"test",
                 &sig.signature,
                 &sig.signature_input,
@@ -414,7 +411,12 @@ mod tests {
 
         // 1. Legitimate request, accepted.
         let original = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
         verify(&original).expect("legitimate request must verify");
 
@@ -425,8 +427,7 @@ mod tests {
             let flood_sig = signer
                 .sign_request(
                     "POST",
-                    "merchant.com",
-                    "/checkout",
+                    &target("https://merchant.com/checkout"),
                     b"test",
                     InteractionType::Checkout,
                 )
@@ -460,8 +461,7 @@ mod tests {
         let verify = |sig: &crate::tap::signer::TapSignature| {
             verifier.verify_request(
                 "POST",
-                "merchant.com",
-                "/checkout",
+                &target("https://merchant.com/checkout"),
                 b"test",
                 &sig.signature,
                 &sig.signature_input,
@@ -473,8 +473,7 @@ mod tests {
             let sig = signer
                 .sign_request(
                     "POST",
-                    "merchant.com",
-                    "/checkout",
+                    &target("https://merchant.com/checkout"),
                     b"test",
                     InteractionType::Checkout,
                 )
@@ -483,7 +482,12 @@ mod tests {
         }
 
         let overflow = signer
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
         let result = verify(&overflow);
         assert_matches!(
@@ -506,8 +510,7 @@ mod tests {
 
         let result = verifier.verify_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test",
             &signature,
             &input,
@@ -525,16 +528,12 @@ mod tests {
         expires: u64,
     ) -> (String, String) {
         let digest = TapSigner::compute_content_digest(b"test");
+        let params = SignatureParams { created, expires, keyid: "k", nonce: "n", tag: "t" };
         let base = TapSigner::build_signature_base(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             &digest,
-            created,
-            expires,
-            "n",
-            "k",
-            "t",
+            params,
         );
         let signature = format!(
             "sig1=:{}:",
@@ -560,8 +559,7 @@ mod tests {
         let verify = |signature: &str, input: &str| {
             verifier.verify_request(
                 "POST",
-                "merchant.com",
-                "/checkout",
+                &target("https://merchant.com/checkout"),
                 b"test",
                 signature,
                 input,
@@ -572,7 +570,12 @@ mod tests {
         assert_matches!(verify(&signature, &input), Err(BridgeError::CryptoError(_)));
 
         let valid = TapSigner::new(signing_key.clone(), "agent-1", "https://agent.com")
-            .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
+            .sign_request(
+                "POST",
+                &target("https://merchant.com/checkout"),
+                b"test",
+                InteractionType::Checkout,
+            )
             .unwrap();
         assert_matches!(verify(&valid.signature, &valid.signature_input), Ok(()));
     }
@@ -600,8 +603,7 @@ mod tests {
         let (signature, input) = sign_with_timestamps(&signing_key, created, expires);
         TapVerifier::new(1).verify_request(
             "POST",
-            "merchant.com",
-            "/checkout",
+            &target("https://merchant.com/checkout"),
             b"test",
             &signature,
             &input,
@@ -650,12 +652,20 @@ mod tests {
         let mut cache = NonceCache::new(2);
         // Synthetic now=1000; entry expires at 100, well outside the
         // CLOCK_SKEW_TOLERANCE_SECS window.
-        cache.entries.insert("stale".to_owned(), 100);
-        cache.entries.insert("fresh".to_owned(), 1500);
+        cache.check_and_insert("stale", 100).unwrap();
+        cache.check_and_insert("fresh", 1500).unwrap();
 
         cache.sweep_expired(1000);
 
-        assert!(!cache.entries.contains_key("stale"), "expired nonce must be evicted");
-        assert!(cache.entries.contains_key("fresh"), "unexpired nonce must be retained");
+        assert!(!cache.entries.contains("stale"), "expired nonce must be evicted");
+        assert!(cache.entries.contains("fresh"), "unexpired nonce must be retained");
+    }
+
+    #[test]
+    fn test_sweep_keeps_nonce_expiring_at_the_skew_boundary() {
+        let mut cache = NonceCache::new(2);
+        cache.check_and_insert("edge", 940).unwrap();
+        cache.sweep_expired(1000);
+        assert!(cache.entries.contains("edge"));
     }
 }

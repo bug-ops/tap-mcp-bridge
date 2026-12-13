@@ -20,18 +20,30 @@ TAP uses Ed25519 public key cryptography for agent identity:
 All TAP requests are authenticated using HTTP Message Signatures:
 
 ```text
-Signature-Input: sig1=("@method" "@authority" "@path" "content-digest");
-  created=1699564800;expires=1699565280;nonce="uuid-v4";keyid="kid-hash";
-  alg="ed25519";tag="agent-browser-auth"
-Signature: sig1=:base64url-encoded-signature:
+Signature-Input: sig1=("@method" "@authority" "@path" "@query" "content-digest");
+  created=1699564800;expires=1699565280;keyid="kid-hash";alg="ed25519";
+  nonce="uuid-v4";tag="agent-browser-auth"
+Signature: sig1=:base64-encoded-signature:
 ```
 
 **Components signed**:
 
 - `@method`: HTTP method (GET, POST, etc.)
-- `@authority`: Host and port from URL
-- `@path`: URL path and query string
+- `@authority`: Host of the request URL, followed by `:port` only when the port is not the scheme default
+- `@path`: Percent-encoded path of the request URL, including any path in the merchant base URL, without the query
+- `@query`: `?` followed by the query string, or `?` alone when the URL has no query
 - `content-digest`: SHA-256 hash of request body (RFC 9530 format)
+
+For example, with the merchant base URL `https://merchant.example.com:8443/api/v1`, a request for `/products?page=2` is signed as:
+
+```text
+"@method": GET
+"@authority": merchant.example.com:8443
+"@path": /api/v1/products
+"@query": ?page=2
+"content-digest": sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:
+"@signature-params": ("@method" "@authority" "@path" "@query" "content-digest");created=1699564800;expires=1699565280;keyid="kid-hash";alg="ed25519";nonce="uuid-v4";tag="agent-browser-auth"
+```
 
 **Parameters**:
 
@@ -202,10 +214,10 @@ header.encrypted_key.iv.ciphertext.tag
 ```mermaid
 flowchart TB
     Start([Start: HTTP Request]) --> BuildBase
-    BuildBase[Build Signature Base String<br/>@method, @authority, @path, content-digest] --> AddParams
-    AddParams[Add Signature Parameters<br/>created, expires, nonce, keyid, alg, tag] --> Sign
+    BuildBase[Build Signature Base String<br/>@method, @authority, @path, @query, content-digest] --> AddParams
+    AddParams[Add Signature Parameters<br/>created, expires, keyid, alg, nonce, tag] --> Sign
     Sign[Sign with Ed25519<br/>using agent's private key] --> Encode
-    Encode[Encode signature<br/>base64url] --> AddHeaders
+    Encode[Encode signature<br/>base64] --> AddHeaders
     AddHeaders[Add Headers to Request<br/>Signature-Input, Signature, Signature-Agent] --> Send
     Send([Send Signed Request])
 
@@ -217,23 +229,26 @@ flowchart TB
 **Implementation**:
 
 ```rust
-// 1. Build signature base string
+// 1. Build signature base string; all URL components come from the URL that is sent
 let sig_base = format!(
-    "\"@method\": {}\n\"@authority\": {}\n\"@path\": {}\n\"content-digest\": {}\n\"@signature-params\": {}",
-    method, authority, path, content_digest, params
+    "\"@method\": {}\n\"@authority\": {}\n\"@path\": {}\n\"@query\": {}\n\"content-digest\": {}\n\"@signature-params\": {}",
+    method, target.authority(), target.path(), target.query(), content_digest, params
 );
 
 // 2. Sign with Ed25519
 let signature_bytes = signing_key.sign(sig_base.as_bytes());
 
-// 3. Encode signature
-let signature_b64 = base64url::encode(signature_bytes);
+// 3. Encode signature (standard base64)
+let signature_b64 = base64::encode(signature_bytes);
 
 // 4. Add headers to request
-request.headers.insert("Signature-Input", signature_input);
-request.headers.insert("Signature", format!("sig1=:{}", signature_b64));
+request.headers.insert("Signature-Input", format!("sig1={}", params));
+request.headers.insert("Signature", format!("sig1=:{}:", signature_b64));
 request.headers.insert("Signature-Agent", agent_directory_url);
+request.headers.insert("Content-Digest", content_digest);
 ```
+
+In the library API, `RequestTarget::try_from(&url)` produces these URL components, and both `TapSigner::sign_request` and `TapVerifier::verify_request` take it.
 
 ### JWK Thumbprint Computation (RFC 7638)
 
@@ -327,7 +342,7 @@ graph LR
 | Ed25519 Signing | ✅ | Uses `ed25519-dalek` |
 | JWK Thumbprint (RFC 7638) | ✅ | `src/tap/jwk.rs` |
 | Content-Digest (RFC 9530) | ✅ | SHA-256 hashing |
-| Signature Components | ✅ | `@method`, `@authority`, `@path`, `content-digest` |
+| Signature Components | ✅ | `@method`, `@authority`, `@path`, `@query`, `content-digest` |
 | Required Parameters | ✅ | `created`, `expires`, `nonce`, `keyid`, `alg`, `tag` |
 | Interaction Type Tags | ✅ | `agent-browser-auth`, `agent-payer-auth` |
 | Nonce Generation | ✅ | UUID v4 |

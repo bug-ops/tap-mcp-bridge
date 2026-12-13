@@ -1,7 +1,7 @@
 use ed25519_dalek::SigningKey;
 use proptest::prelude::*;
 
-use crate::tap::{InteractionType, TapSigner, TapVerifier};
+use crate::tap::{InteractionType, TapSigner, TapVerifier, test_target};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
@@ -21,11 +21,12 @@ proptest! {
         let signer = TapSigner::new(signing_key, &agent_id, &agent_directory);
         let verifier = TapVerifier::new(1000);
 
+        let target = test_target(&format!("https://{authority}{path}"));
+
         // Generate signature
         let signature = signer.sign_request(
             &method,
-            &authority,
-            &path,
+            &target,
             &body,
             InteractionType::Checkout,
         ).expect("Signature generation failed");
@@ -33,8 +34,7 @@ proptest! {
         // Verify signature
         let result = verifier.verify_request(
             &method,
-            &authority,
-            &path,
+            &target,
             &body,
             &signature.signature,
             &signature.signature_input,
@@ -59,10 +59,11 @@ proptest! {
         let signer = TapSigner::new(signing_key, &agent_id, &agent_directory);
         let verifier = TapVerifier::new(1000);
 
+        let target = test_target(&format!("https://{authority}{path}"));
+
         let signature = signer.sign_request(
             &method,
-            &authority,
-            &path,
+            &target,
             &body,
             InteractionType::Checkout,
         ).unwrap();
@@ -70,8 +71,7 @@ proptest! {
         // First verification succeeds
         prop_assert!(verifier.verify_request(
             &method,
-            &authority,
-            &path,
+            &target,
             &body,
             &signature.signature,
             &signature.signature_input,
@@ -81,8 +81,7 @@ proptest! {
         // Second verification fails (replay)
         prop_assert!(verifier.verify_request(
             &method,
-            &authority,
-            &path,
+            &target,
             &body,
             &signature.signature,
             &signature.signature_input,

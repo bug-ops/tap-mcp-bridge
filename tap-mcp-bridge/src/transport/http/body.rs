@@ -5,7 +5,7 @@ use reqwest::Response;
 use crate::{
     error::{BridgeError, Result},
     security::audit::redact_sensitive,
-    transport::HttpMethod,
+    transport::{HttpMethod, WriteMethod},
 };
 
 /// Largest response body accepted from a merchant.
@@ -56,6 +56,28 @@ pub(crate) async fn read_response(
             BridgeError::AcceptedResponseUnreadable
         }
     })
+}
+
+/// Reports a failed write whose effect on the merchant is unknown as
+/// [`BridgeError::OutcomeUnknown`].
+///
+/// Apply it only to the result of sending the request to the merchant. A request that never left
+/// (connect or build failure), one the merchant rejected, and a redirect that the client refused to
+/// follow keep their errors, as does any failed read.
+pub(crate) fn classify_failure(method: HttpMethod, error: BridgeError) -> BridgeError {
+    let Ok(method) = WriteMethod::try_from(method) else {
+        return error;
+    };
+    let unknown = match &error {
+        BridgeError::HttpError(e) => !(e.is_connect() || e.is_builder() || e.is_redirect()),
+        BridgeError::MerchantStatus { status, .. } => status.is_server_error(),
+        _ => false,
+    };
+    if unknown {
+        BridgeError::OutcomeUnknown { method, source: Box::new(error) }
+    } else {
+        error
+    }
 }
 
 async fn read_bounded(mut response: Response) -> Result<Vec<u8>> {
@@ -160,7 +182,60 @@ fn mask_tokens(mut text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use reqwest::{Client, StatusCode};
+
     use super::*;
+
+    fn status(status: StatusCode) -> BridgeError {
+        BridgeError::MerchantStatus { status, excerpt: String::new() }
+    }
+
+    /// A request that the server received and then dropped.
+    async fn dropped_request() -> BridgeError {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { drop(listener.accept().await) });
+        Client::new().post(url).send().await.unwrap_err().into()
+    }
+
+    async fn refused_request() -> BridgeError {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        Client::new().post(url).send().await.unwrap_err().into()
+    }
+
+    #[tokio::test]
+    async fn test_classify_failure_reports_unknown_writes() {
+        for error in [dropped_request().await, status(StatusCode::BAD_GATEWAY)] {
+            let classified = classify_failure(HttpMethod::Put, error);
+            assert_matches!(classified, BridgeError::OutcomeUnknown {
+                method: WriteMethod::Put,
+                ..
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn test_classify_failure_keeps_errors_of_writes_that_had_no_effect() {
+        let unbuilt = Client::new().get("not a url").build().unwrap_err().into();
+        for error in [refused_request().await, unbuilt] {
+            let classified = classify_failure(HttpMethod::Post, error);
+            assert_matches!(classified, BridgeError::HttpError(_));
+        }
+        let rejected = classify_failure(HttpMethod::Post, status(StatusCode::CONFLICT));
+        assert_matches!(rejected, BridgeError::MerchantStatus { .. });
+    }
+
+    #[tokio::test]
+    async fn test_classify_failure_leaves_reads_unchanged() {
+        let dropped = classify_failure(HttpMethod::Get, dropped_request().await);
+        assert_matches!(dropped, BridgeError::HttpError(_));
+        let failed = classify_failure(HttpMethod::Get, status(StatusCode::BAD_GATEWAY));
+        assert_matches!(failed, BridgeError::MerchantStatus { .. });
+    }
 
     #[test]
     fn test_excerpt_redacts_card_number_split_by_control_characters() {
@@ -206,5 +281,32 @@ mod tests {
     fn test_excerpt_replaces_line_separators_and_bidi_controls() {
         let body = "a\u{2028}b\u{2029}c\u{202E}d\u{2066}e\u{200F}f\u{61C}g";
         assert_eq!(excerpt(body.as_bytes(), &[]), "a b c d e f g");
+    }
+
+    #[tokio::test]
+    async fn test_excerpt_source_is_cut_inside_a_later_chunk() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _read = socket.read(&mut [0; 4096]).await.unwrap();
+            // The limit falls inside the second chunk, after 1000 bytes are already buffered.
+            let first = format!("eyJ{}", "a".repeat(997));
+            let second = format!("{} MARKER", "a".repeat(200));
+            let response = format!(
+                "HTTP/1.1 400 X\r\nTransfer-Encoding: chunked\r\nConnection: \
+                 close\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
+                first.len(),
+                second.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let response = Client::new().get(url).send().await.unwrap();
+
+        let text = read_excerpt(response, &[]).await;
+
+        assert_eq!(text, MASK);
     }
 }

@@ -1,6 +1,6 @@
 # Spec 014 — `mcp` Subsystem: TAP Operations Exposed as Callable Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -64,12 +64,12 @@ implemented exactly once.
 | FR-1 | WHEN any tool function in this module sends an HTTP request THE SYSTEM SHALL route it through the single executor in `mcp/http.rs` and its shared client rather than constructing requests ad hoc | must |
 | FR-2 | WHEN a call has no operation payload of its own THE SYSTEM SHALL send the ACRO as the body; WHEN it has one THE SYSTEM SHALL send that payload and SHALL NOT generate an ACRO or ID token | must |
 | FR-3 | WHEN a call embeds an APC (`process_payment`, `create_subscription` with a payment method, `update_payment_method`) THE SYSTEM SHALL sign the request with the APC nonce; WHEN a call sends an ACRO THE SYSTEM SHALL use one nonce for the ID token, ACRO and signature | must |
-| FR-4 | WHEN any path segment supplied to an executor contains a `.` or `..` component THE SYSTEM SHALL reject the call via `reject_path_traversal` before constructing the request | must |
+| FR-4 | WHEN a request path contains a `.` or `..` segment (in any `%2e` spelling or with trailing spaces), a backslash or an ASCII control character THE SYSTEM SHALL reject the call via `reject_path_traversal` before sending; the query is not inspected | must |
 | FR-5 | WHEN an HTTP response with a 3xx status is received by the shared `reqwest::Client` (built via `create_http_client`) THE SYSTEM SHALL NOT follow it (`Policy::none()`) — the response is surfaced as-is to the caller | must |
 | FR-6 | WHEN `validate_consumer_id` receives a consumer ID THE SYSTEM SHALL reject it unless non-empty, ≤64 characters, and composed only of alphanumerics, `-`, and `_` | must |
 | FR-7 | WHEN `parse_merchant_url` receives a merchant URL THE SYSTEM SHALL require HTTPS, EXCEPT WHEN the `TAP_ALLOW_LOOPBACK` environment variable is set to `1`, in which case `http://localhost` and `http://127.0.0.1` are also accepted | must |
 | FR-8 | WHEN a `Subscription<State>` transition method is called on a state that does not define that transition THE SYSTEM SHALL fail to compile (no runtime state-transition validation is needed for statically-known transitions) | must |
-| FR-9 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` carrying the status and an excerpt of at most 512 bytes, with card numbers, CVV, SSN, JWT-shaped tokens and the sent IP address, postal code and user agent masked and control characters removed, and SHALL label the excerpt as untrusted merchant output | must |
+| FR-9 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` (for a write answered with a 5xx, wrapped in `OutcomeUnknown`, FR-18) carrying the status and an excerpt of at most 512 bytes, with card numbers, CVV, SSN, JWT-shaped tokens and the sent IP address, postal code and user agent masked and control characters removed, and SHALL label the excerpt as untrusted merchant output | must |
 | FR-10 | WHEN a request carried merchant credentials THE SYSTEM SHALL NOT read or quote the error body | must |
 | FR-11 | WHEN a response body exceeds 4 MiB THE SYSTEM SHALL fail with `BridgeError::ResponseTooLarge` | must |
 | FR-12 | WHEN a non-GET request is answered 2xx with a response that cannot be read or parsed THE SYSTEM SHALL return the non-retryable `BridgeError::AcceptedResponseUnreadable` | must |
@@ -77,6 +77,8 @@ implemented exactly once.
 | FR-14 | WHEN a 2xx response to a read cannot be parsed THE SYSTEM SHALL report only the error kind and position, never response values | must |
 | FR-15 | WHEN a call is a GET that sends an ACRO THE SYSTEM SHALL retry transient failures behind a per-origin circuit breaker ([[017-reliability-patterns]]); no other call is retried | must |
 | FR-16 | WHEN `get_products_with` or `get_product_with` is used with a merchant that configures authentication THE SYSTEM SHALL attach the credentials as defined in [[015-merchant-abstraction]] | must |
+| FR-17 | WHEN the executor builds a request THE SYSTEM SHALL append the path to the merchant base path, sign the resulting URL and send that same URL ([[016-transport-layer]] FR-10), rejecting a `merchant_url` with a query or fragment | must |
+| FR-18 | WHEN a POST, PUT or DELETE sent to the merchant fails with an unknown effect THE SYSTEM SHALL return `BridgeError::OutcomeUnknown` with the `WriteMethod` and the underlying error, whose message it includes ([[016-transport-layer]] FR-12); a failure of credential resolution before sending is not reclassified | must |
 
 ## 4. Non-Functional Requirements
 
@@ -93,8 +95,8 @@ implemented exactly once.
 |----------|--------------------|
 | Search/query parameter exceeds `MAX_SEARCH_PARAM_LENGTH` (256 chars) | Rejected by `validate_search_param` before the request is sent |
 | Search parameter contains a NUL byte or non-graphic character | Rejected by `validate_search_param` |
-| Base URL has a trailing slash and path starts with `/` | `compose_request_url` avoids the resulting double-slash |
-| Merchant responds with a non-2xx status | `BridgeError::MerchantStatus` (FR-9, FR-10); a 5xx on a retried GET is retried |
+| Base URL has a trailing slash and path starts with `/` | `request_url` joins them with exactly one `/` |
+| Merchant responds with a non-2xx status | `BridgeError::MerchantStatus` (FR-9, FR-10); a 5xx on a retried GET is retried, a 5xx on a write is `OutcomeUnknown` (FR-18) |
 | `process_payment` parameters | Carry no consumer context; no ACRO or ID token is generated ([[011-process-payment-acro-wire-contract]]) |
 
 ## 6. Agent Boundaries
@@ -112,7 +114,7 @@ implemented exactly once.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: merchant authentication reaches only product requests (#350); the request signature does not match the sent request for non-default ports, query strings and base paths (#349); the product catalog is read with `perPage` (#356); tools other than `process_payment` have no rate limit (#353); only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363).
+Open gaps tracked as issues: merchant authentication reaches only product requests (#350); the product catalog is read with `perPage` (#356); tools other than `process_payment` have no rate limit (#353); only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363); a write answered with 3xx is reported as a rejection although its effect is unknown (#376); request spans and retry warnings record the consumer id and the full query (#378).
 
 ## 8. See Also
 

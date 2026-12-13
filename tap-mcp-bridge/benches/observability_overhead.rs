@@ -18,7 +18,13 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use ed25519_dalek::SigningKey;
-use tap_mcp_bridge::tap::{InteractionType, TapSigner};
+use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
+use url::Url;
+
+fn request_target() -> RequestTarget {
+    let url = Url::parse("https://merchant.example.com/checkout").expect("url");
+    RequestTarget::try_from(&url).expect("target")
+}
 
 /// Setup test data for benchmarks
 fn setup_test_signer() -> TapSigner {
@@ -41,13 +47,13 @@ fn bench_signature_no_logging(c: &mut Criterion) {
 
     let signer = setup_test_signer();
     let body = b"{\"consumer_id\":\"test-consumer\",\"intent\":\"purchase\"}";
+    let target = request_target();
 
     c.bench_function("signature_generation_no_logging", |b| {
         b.iter(|| {
             let result = signer.sign_request(
                 black_box("POST"),
-                black_box("merchant.example.com"),
-                black_box("/checkout"),
+                black_box(&target),
                 black_box(body),
                 black_box(InteractionType::Checkout),
             );
@@ -62,14 +68,14 @@ fn bench_signature_with_logging(c: &mut Criterion) {
 
     let signer = setup_test_signer();
     let body = b"{\"consumer_id\":\"test-consumer\",\"intent\":\"purchase\"}";
+    let target = request_target();
 
     for log_level in ["ERROR", "WARN", "INFO", "DEBUG"] {
         group.bench_with_input(BenchmarkId::new("level", log_level), log_level, |b, _level| {
             b.iter(|| {
                 let result = signer.sign_request(
                     black_box("POST"),
-                    black_box("merchant.example.com"),
-                    black_box("/checkout"),
+                    black_box(&target),
                     black_box(body),
                     black_box(InteractionType::Checkout),
                 );

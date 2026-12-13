@@ -114,17 +114,17 @@
 //!
 //! ```rust
 //! use ed25519_dalek::SigningKey;
-//! use tap_mcp_bridge::tap::{InteractionType, TapSigner};
+//! use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
+//! use url::Url;
 //!
-//! # fn example() -> tap_mcp_bridge::error::Result<()> {
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent-directory.example.com");
 //!
 //! // Sign an HTTP request per RFC 9421 with TAP parameters
 //! let signature = signer.sign_request(
 //!     "POST",
-//!     "merchant.example.com",
-//!     "/api/checkout",
+//!     &RequestTarget::try_from(&Url::parse("https://merchant.example.com/api/checkout")?)?,
 //!     b"{\"amount\":99.99}",
 //!     InteractionType::Checkout,
 //! )?;
@@ -281,7 +281,11 @@
 //!     }
 //!     Err(BridgeError::HttpError(e)) => {
 //!         eprintln!("Network error: {}", e);
-//!         // Reads were already retried; check whether a write reached the merchant
+//!         // A read was already retried; a write never reached the merchant
+//!     }
+//!     Err(BridgeError::OutcomeUnknown { method, source }) => {
+//!         eprintln!("Outcome of the {method:?} request is unknown: {source}");
+//!         // Do not retry: ask the merchant for the state of the resource first
 //!     }
 //!     Err(BridgeError::RateLimitExceeded) => {
 //!         eprintln!("Rate limit exceeded");

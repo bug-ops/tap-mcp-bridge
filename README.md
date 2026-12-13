@@ -52,23 +52,40 @@ Configure your MCP client (Claude Desktop, etc.):
 
 ## Quick Example
 
+Sign a checkout request. The signature covers the URL you send, so build the `RequestTarget` from that same URL.
+
+> [!IMPORTANT]
+> This example uses the unreleased API on `master`. The published 0.3.3 release has no `RequestTarget`, so depend on the Git repository until the next release.
+
+```toml
+[dependencies]
+tap-mcp-bridge = { git = "https://github.com/bug-ops/tap-mcp-bridge", branch = "master" }
+ed25519-dalek = "3"
+url = "2"
+```
+
 ```rust
 use ed25519_dalek::SigningKey;
-use tap_mcp_bridge::tap::{InteractionType, TapSigner};
+use tap_mcp_bridge::tap::{InteractionType, RequestTarget, TapSigner};
+use url::Url;
 
-let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Demo key only. Load a randomly generated key in real code.
+    let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+    let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
 
-let signature = signer.sign_request(
-    "POST",
-    "merchant.example.com",
-    "/checkout",
-    b"request body",
-    InteractionType::Checkout,
-)?;
+    let url = Url::parse("https://merchant.example.com/checkout")?;
+    let signature = signer.sign_request(
+        "POST",
+        &RequestTarget::try_from(&url)?,
+        b"request body",
+        InteractionType::Checkout,
+    )?;
 
-println!("Signature: {}", signature.signature);
-println!("Signature-Input: {}", signature.signature_input);
+    println!("Signature: {}", signature.signature);
+    println!("Signature-Input: {}", signature.signature_input);
+    Ok(())
+}
 ```
 
 ## MCP Tools

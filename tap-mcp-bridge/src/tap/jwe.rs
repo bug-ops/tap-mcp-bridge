@@ -35,7 +35,10 @@ use aws_lc_rs::{
 use base64::Engine;
 use zeroize::Zeroize;
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    tap::ensure_rsa_key_bits,
+};
 
 /// Protected header (`alg`/`enc`) used for every TAP JWE.
 ///
@@ -49,9 +52,6 @@ const A256GCM_KEY_LEN: usize = 32;
 
 /// AES-256-GCM IV length (RFC 7518 §5.3 mandates a 96-bit IV).
 const A256GCM_IV_LEN: usize = 12;
-
-/// Minimum RSA key size (TAP requires ≥ 2048 bits).
-const MIN_RSA_KEY_BITS: usize = 2048;
 
 /// RSA public key for JWE encryption.
 ///
@@ -115,11 +115,7 @@ impl RsaPublicKey {
             BridgeError::CryptoError(format!("invalid RSA SubjectPublicKeyInfo: {e}"))
         })?;
         let key_size_bits = public.key_size_bits();
-        if key_size_bits < MIN_RSA_KEY_BITS {
-            return Err(BridgeError::CryptoError(format!(
-                "RSA key must be at least {MIN_RSA_KEY_BITS} bits (got {key_size_bits})"
-            )));
-        }
+        ensure_rsa_key_bits(key_size_bits)?;
         // Round-trip through OAEP construction so we surface any compatibility
         // issue (e.g. unsupported curve/parameters) at parse time rather than
         // first encrypt.
@@ -482,11 +478,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_short_rsa_keys() {
-        // Generate a 1024-bit DER manually is awkward; we exercise the size
-        // gate via the parsed key path with an obviously-short bytestring.
-        let too_short = b"not a real key";
-        assert!(RsaPublicKey::from_der(too_short).is_err());
+    fn rejects_malformed_der() {
+        assert!(RsaPublicKey::from_der(b"not a real key").is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Spec 013 — `jwe` Subsystem: RFC 7516 Compact Serialization for APC Payment Data
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -50,14 +50,15 @@ string using a fixed algorithm pair, with no key or IV reuse across calls.
 
 Constants: `PROTECTED_HEADER_JSON = {"alg":"RSA-OAEP-256","enc":"A256GCM"}`
 (fixed, also serves as AEAD associated data), `A256GCM_KEY_LEN = 32`,
-`A256GCM_IV_LEN = 12`, `MIN_RSA_KEY_BITS = 2048`.
+`A256GCM_IV_LEN = 12`. `MIN_RSA_KEY_BITS = 2048` is defined in the `tap` module
+and enforced by its crate-private `ensure_rsa_key_bits`.
 
 ## 3. Functional Requirements
 
 | ID | Requirement | Priority |
 |----|------------|----------|
 | FR-1 | WHEN `RsaPublicKey::from_pem` receives a PEM block THE SYSTEM SHALL accept only X.509 SubjectPublicKeyInfo (`-----BEGIN PUBLIC KEY-----`) form and SHALL reject PKCS#1 (`-----BEGIN RSA PUBLIC KEY-----`) form with a distinct error | must |
-| FR-2 | WHEN a parsed RSA key has fewer than `MIN_RSA_KEY_BITS` (2048) bits THE SYSTEM SHALL reject it at parse time | must |
+| FR-2 | WHEN an RSA key has fewer than 2048 bits THE SYSTEM SHALL reject it at parse time; `aws-lc-rs` refuses such a key while parsing, and `ensure_rsa_key_bits` checks the parsed size as a second gate | must |
 | FR-3 | WHEN `encrypt_compact` is called THE SYSTEM SHALL generate a fresh Content Encryption Key (CEK) and IV via `aws_lc_rs::rand::SystemRandom` for every call — no key or IV is ever reused across invocations | must |
 | FR-4 | WHEN AES-256-GCM sealing is performed THE SYSTEM SHALL use the base64url-encoded protected header bytes as the AEAD associated data, per RFC 7516 §5.1 step 14 | must |
 | FR-5 | WHEN encryption completes (success or error) THE SYSTEM SHALL zero the CEK in memory (`zeroize::Zeroize`), including on error paths | must |
@@ -99,7 +100,7 @@ Constants: `PROTECTED_HEADER_JSON = {"alg":"RSA-OAEP-256","enc":"A256GCM"}`
 
 - `[NEEDS CLARIFICATION: does any current or planned merchant integration require JWE decryption (bridge as receiver), or is sender-only always sufficient given TAP's payment-container direction?]`
 
-Open gaps tracked as issues: no post-quantum key establishment (#347); no test loads a key below the RSA minimum (#368).
+Open gaps tracked as issues: no post-quantum key establishment (#347).
 
 ## 8. See Also
 

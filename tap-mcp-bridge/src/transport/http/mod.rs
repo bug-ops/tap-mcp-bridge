@@ -15,7 +15,7 @@ use self::body::ExcerptPolicy;
 use super::config::{HttpConfig, HttpVersion};
 use crate::{
     error::{BridgeError, Result},
-    tap::TapSigner,
+    tap::{RequestTarget, TapSigner},
     transport::{HttpMethod, RequestContext, Transport, TransportResponse, sealed},
 };
 
@@ -67,6 +67,75 @@ fn sanitize_path(path: &str) -> Result<&str> {
         return Err(BridgeError::TransportError("Path must start with '/'".to_owned()));
     }
     Ok(path)
+}
+
+/// Rejects a request path that URL parsing would rewrite to a different one.
+///
+/// The URL parser treats `.` and `..` segments, including their `%2e` spellings in any case, as
+/// navigation, reads `\` as `/`, and drops tabs and newlines anywhere and spaces at the end. Any
+/// of these would send the request outside the path the caller composed, for example above the
+/// base path of the merchant. Only the path is inspected: a query is never rewritten that way.
+///
+/// Caller validation of id fields ([`validate_path_id`](crate::mcp::tools::validate_path_id)) is
+/// the primary defense; this guards code paths that bypass it.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::InvalidInput`] for such a path.
+pub(crate) fn reject_path_traversal(path_and_query: &str) -> Result<()> {
+    let end = path_and_query.find(['?', '#']).unwrap_or(path_and_query.len());
+    let (path, _) = path_and_query.split_at(end);
+    let is_dot_segment = |segment: &str| {
+        let decoded = segment.trim_end_matches(' ').to_ascii_lowercase().replace("%2e", ".");
+        decoded == "." || decoded == ".."
+    };
+    if path.contains(|c: char| c == '\\' || c.is_ascii_control())
+        || path.split('/').any(is_dot_segment)
+    {
+        return Err(BridgeError::InvalidInput(format!(
+            "request path contains traversal segment or forbidden character: {path:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Appends `path_and_query` to the path of `base` with exactly one `/` between them.
+///
+/// The returned URL is both signed and sent, so the two cannot differ, and its path never leaves
+/// the path of `base`. An empty `path_and_query` leaves `base` unchanged.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::InvalidMerchantUrl`] if `base` has a query or fragment, which appending
+/// a path would silently move or drop, or if the result is not a URL, and
+/// [`BridgeError::InvalidInput`] if [`reject_path_traversal`] refuses the path.
+pub(crate) fn request_url(base: &Url, path_and_query: &str) -> Result<Url> {
+    if base.query().is_some() || base.fragment().is_some() {
+        return Err(BridgeError::InvalidMerchantUrl(
+            "merchant URL must not have a query or fragment".to_owned(),
+        ));
+    }
+    reject_path_traversal(path_and_query)?;
+    if path_and_query.is_empty() {
+        return Ok(base.clone());
+    }
+    let url = format!(
+        "{}/{}",
+        base.as_str().trim_end_matches('/'),
+        path_and_query.trim_start_matches('/')
+    );
+    let url = Url::parse(&url)
+        .map_err(|e| BridgeError::InvalidMerchantUrl(format!("invalid request URL: {e}")))?;
+    let under_base = url
+        .path()
+        .strip_prefix(base.path().trim_end_matches('/'))
+        .is_some_and(|rest| rest.starts_with('/'));
+    if !under_base {
+        return Err(BridgeError::InvalidInput(
+            "request path leaves the merchant base path".to_owned(),
+        ));
+    }
+    Ok(url)
 }
 
 /// Validates header name and value for CRLF injection prevention.
@@ -209,11 +278,23 @@ impl HttpTransport {
         method: HttpMethod,
         body: Option<&[u8]>,
     ) -> Result<TransportResponse> {
-        let url = Url::parse(ctx.base_url)
+        let request = self.build_request(signer, &ctx, method, body.unwrap_or_default())?;
+        self.send(request, method).await
+    }
+
+    /// Validates `ctx` and builds the signed request, without sending it.
+    fn build_request(
+        &self,
+        signer: &TapSigner,
+        ctx: &RequestContext<'_>,
+        method: HttpMethod,
+        body: &[u8],
+    ) -> Result<reqwest::Request> {
+        let base = Url::parse(ctx.base_url)
             .map_err(|e| BridgeError::InvalidMerchantUrl(format!("invalid base_url: {e}")))?;
 
         // Security: Validate URL scheme and host
-        validate_url(&url)?;
+        validate_url(&base)?;
 
         // Security: Sanitize path to prevent traversal attacks
         let path = sanitize_path(ctx.path)?;
@@ -223,57 +304,56 @@ impl HttpTransport {
             validate_header(key, value)?;
         }
 
-        let authority = url.host_str().ok_or_else(|| {
-            BridgeError::InvalidMerchantUrl(format!("URL missing host: {}", ctx.base_url))
-        })?;
+        let url = request_url(&base, path)?;
+        let target = RequestTarget::try_from(&url)?;
+        let signature =
+            signer.sign_request(method.as_str(), &target, body, ctx.interaction_type)?;
 
-        let body_bytes = body.unwrap_or(&[]);
-        let signature = signer.sign_request(
-            method.as_str(),
-            authority,
-            path,
-            body_bytes,
-            ctx.interaction_type,
-        )?;
-
-        let full_url = format!("{}{path}", ctx.base_url.trim_end_matches('/'));
-
-        let mut request = self.client.request(method.into(), &full_url);
-
-        let content_digest = TapSigner::compute_content_digest(body_bytes);
-
-        request = request
+        let mut request = self
+            .client
+            .request(method.into(), url)
             .header("Signature", &signature.signature)
             .header("Signature-Input", &signature.signature_input)
             .header("Signature-Agent", signature.agent_directory.as_ref())
-            .header("Content-Digest", &content_digest);
+            .header("Content-Digest", TapSigner::compute_content_digest(body));
 
         if let Some(content_type) = ctx.content_type {
             request = request.header("Content-Type", content_type);
         }
 
-        for (key, value) in ctx.headers {
+        for &(key, value) in &ctx.headers {
             request = request.header(key, value);
         }
 
-        if !body_bytes.is_empty() {
-            request = request.body(body_bytes.to_vec());
+        if !body.is_empty() {
+            request = request.body(body.to_vec());
         }
 
-        let response = request.send().await?;
+        Ok(request.build()?)
+    }
 
-        let status = response.status().as_u16();
+    /// Sends `request` and reads the response, classifying a failed write.
+    async fn send(
+        &self,
+        request: reqwest::Request,
+        method: HttpMethod,
+    ) -> Result<TransportResponse> {
+        let exchange = async {
+            let response = self.client.execute(request).await?;
 
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
-            .collect();
+            let status = response.status().as_u16();
 
-        let response_body =
-            body::read_response(response, ExcerptPolicy::Include(&[]), method).await?;
+            let headers: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+                .collect();
 
-        Ok(TransportResponse { status, body: response_body, headers })
+            let body = body::read_response(response, ExcerptPolicy::Include(&[]), method).await?;
+
+            Ok(TransportResponse { status, body, headers })
+        };
+        exchange.await.map_err(|error| body::classify_failure(method, error))
     }
 }
 
@@ -332,7 +412,112 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
-    use crate::tap::InteractionType;
+    use crate::tap::{InteractionType, TapVerifier};
+
+    fn signer() -> TapSigner {
+        TapSigner::new(SigningKey::from_bytes(&[7; 32]), "agent-1", "https://agent.example.com")
+    }
+
+    fn header<'a>(request: &'a reqwest::Request, name: &str) -> &'a str {
+        request.headers()[name].to_str().unwrap()
+    }
+
+    #[test]
+    fn test_execute_request_signs_the_url_it_sends() {
+        let ctx = RequestContext {
+            base_url: "https://merchant.example.com:8443/api/v1",
+            path: "/cart?id=1",
+            headers: vec![],
+            content_type: None,
+            interaction_type: InteractionType::Browse,
+        };
+
+        let request = HttpTransport::new()
+            .unwrap()
+            .build_request(&signer(), &ctx, HttpMethod::Post, b"body")
+            .unwrap();
+
+        assert_eq!(request.url().as_str(), "https://merchant.example.com:8443/api/v1/cart?id=1");
+        assert_eq!(request.body().and_then(reqwest::Body::as_bytes), Some(&b"body"[..]));
+        TapVerifier::new(1)
+            .verify_request(
+                "POST",
+                &RequestTarget::try_from(request.url()).unwrap(),
+                b"body",
+                header(&request, "Signature"),
+                header(&request, "Signature-Input"),
+                &SigningKey::from_bytes(&[7; 32]).verifying_key(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn test_request_url_joins_with_one_slash() {
+        let cases = [
+            ("https://m.example", "/checkout", "https://m.example/checkout"),
+            ("https://m.example/", "checkout", "https://m.example/checkout"),
+            ("https://m.example/api/v1", "/checkout", "https://m.example/api/v1/checkout"),
+            (
+                "https://m.example/api/v1/",
+                "//checkout?a=b",
+                "https://m.example/api/v1/checkout?a=b",
+            ),
+        ];
+        for (base, path, expected) in cases {
+            let url = request_url(&Url::parse(base).unwrap(), path).unwrap();
+            assert_eq!(url.as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn test_request_url_rejects_paths_that_can_leave_the_base_path() {
+        let base = Url::parse("https://m.example/api/v1").unwrap();
+        let paths = [
+            "/a/../x",
+            "/a/./x",
+            "/%2e/x",
+            "/%2E%2e/x",
+            "/.%2e/x",
+            "/%2E./x",
+            "/%2e%2E",
+            "/.\t./x",
+            "/%2\ne%2e/x",
+            "/..\r",
+            "/.. ",
+            "/..\\x",
+            "\\..\\x",
+            "/a\\b",
+            "/..#f",
+        ];
+        for path in paths {
+            let result = request_url(&base, path);
+            assert_matches!(result, Err(BridgeError::InvalidInput(_)), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn test_request_url_keeps_lookalike_segments_and_query_values() {
+        let base = Url::parse("https://m.example/api").unwrap();
+        for path in ["/...", "/%2e%2e%2e", "/a..b", "/x?q=%2e%2e/..\\"] {
+            assert!(request_url(&base, path).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn test_request_url_with_empty_path_keeps_base() {
+        for base in ["https://m.example/api/v1", "https://m.example/api/v1/", "https://m.example"] {
+            let base = Url::parse(base).unwrap();
+            assert_eq!(request_url(&base, "").unwrap(), base);
+        }
+    }
+
+    #[test]
+    fn test_request_url_rejects_base_with_query_or_fragment() {
+        for base in ["https://m.example/api?t=1", "https://m.example/api#top"] {
+            let result = request_url(&Url::parse(base).unwrap(), "/cart");
+            assert_matches!(result, Err(BridgeError::InvalidMerchantUrl(_)), "{base}");
+        }
+    }
 
     #[test]
     fn test_http_transport_new() {
@@ -835,5 +1020,50 @@ mod tests {
 
         let configured = HttpTransport::with_config(&HttpConfig::default()).unwrap();
         assert_no_redirect(&configured.client).await;
+    }
+
+    #[test]
+    fn test_reject_path_traversal_accepts_normal_paths() {
+        assert!(reject_path_traversal("/cart/items/abc-123").is_ok());
+        assert!(reject_path_traversal("/orders/xyz?consumer_id=user-1").is_ok());
+        assert!(reject_path_traversal("/subscriptions/sub_1/cancel").is_ok());
+        assert!(reject_path_traversal("/").is_ok());
+    }
+
+    #[test]
+    fn test_reject_path_traversal_rejects_double_dot() {
+        let err = reject_path_traversal("/cart/items/../../admin").unwrap_err();
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal"));
+        assert!(reject_path_traversal("/orders/..").is_err());
+        assert!(reject_path_traversal("../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_reject_path_traversal_rejects_single_dot() {
+        assert!(reject_path_traversal("/cart/./items").is_err());
+        assert!(reject_path_traversal("/.").is_err());
+    }
+
+    #[test]
+    fn test_reject_path_traversal_inspects_only_path_component() {
+        // ".." inside a query value is not a path segment and must not trigger.
+        assert!(reject_path_traversal("/products?search=..").is_ok());
+        assert!(reject_path_traversal("/products?note=foo/../bar").is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_dropped_post_has_unknown_outcome() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { drop(listener.accept().await) });
+        let transport = HttpTransport::new().unwrap();
+        let request = transport.client.post(url).build().unwrap();
+
+        let error = transport.send(request, HttpMethod::Post).await.unwrap_err();
+
+        assert_matches!(error, BridgeError::OutcomeUnknown {
+            method: crate::transport::WriteMethod::Post,
+            ..
+        });
     }
 }

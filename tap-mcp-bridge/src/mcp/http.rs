@@ -24,31 +24,15 @@ use crate::{
         CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, RetryPolicy, is_retryable,
         retry_with_backoff,
     },
-    tap::{InteractionType, TapSigner, acro::ContextualData},
-    transport::http::body::{ExcerptPolicy, read_response},
+    tap::{InteractionType, RequestTarget, TapSigner, acro::ContextualData},
+    transport::http::{
+        body::{ExcerptPolicy, classify_failure, read_response},
+        reject_path_traversal, request_url,
+    },
 };
 
 /// Maximum length for search parameters (defense in depth).
 const MAX_SEARCH_PARAM_LENGTH: usize = 256;
-
-/// Composes the wire URL for a TAP request from a parsed base URL and a path.
-///
-/// `Url::Display` always emits a trailing slash for an origin with an empty
-/// path, so naively writing `format!("{url}{path}")` produces `https://host//path`
-/// when `path` itself begins with `/`. That mismatched wire path also breaks
-/// RFC 9421 verification on strict merchants because the signature is built
-/// against the input `path` (`/checkout`), not the doubled form.
-///
-/// This helper preserves the base URL's path prefix, if any, and ensures
-/// exactly one slash sits between the base and the appended path.
-pub(crate) fn compose_request_url(base: &Url, path: &str) -> String {
-    let base_str = base.as_str().trim_end_matches('/');
-    if path.starts_with('/') {
-        format!("{base_str}{path}")
-    } else {
-        format!("{base_str}/{path}")
-    }
-}
 
 /// Creates a configured HTTP client with connection pooling.
 ///
@@ -77,32 +61,6 @@ pub fn create_http_client() -> Result<Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(BridgeError::HttpError)
-}
-
-/// Rejects request paths that contain `.` or `..` segments.
-///
-/// `reqwest` (via `url::Url`) collapses these segments before transmitting the
-/// request, so a path like `/cart/items/../../admin` is signed verbatim but
-/// dispatched as `/admin`. Rebuilding `@path` from the wire request — what an
-/// RFC 9421 §2.2.6 conformant merchant does — yields a different value and
-/// signature verification fails. A loose merchant accepts the collapsed path
-/// and the bridge becomes an oracle for arbitrary endpoint targeting.
-///
-/// Caller validation of id fields ([`validate_path_id`]) is the primary defense.
-/// This check guards against future code paths that bypass that layer.
-///
-/// Only the path component is inspected; query strings are passed through
-/// unchanged.
-///
-/// [`validate_path_id`]: crate::mcp::tools::validate_path_id
-fn reject_path_traversal(path: &str) -> Result<()> {
-    let path_only = path.split_once('?').map_or(path, |(p, _)| p);
-    if path_only.split('/').any(|segment| segment == ".." || segment == ".") {
-        return Err(BridgeError::InvalidInput(format!(
-            "request path contains traversal segment: {path}"
-        )));
-    }
-    Ok(())
 }
 
 /// Validates a search or category parameter.
@@ -250,12 +208,16 @@ async fn execute(
     let auth = request.auth.map(|auth| auth.resolve_for(&url)).transpose()?;
 
     // Only a read is safe to repeat: every other request may change merchant state.
-    if matches!((request.method, &request.payload), (HttpMethod::Get, TapPayload::Acro(_))) {
-        let policy = RetryPolicy::default();
-        send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success, &policy).await
-    } else {
-        send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success).await
-    }
+    let outcome =
+        if matches!((request.method, &request.payload), (HttpMethod::Get, TapPayload::Acro(_))) {
+            let policy = RetryPolicy::default();
+            send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success, &policy)
+                .await
+        } else {
+            send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success).await
+        };
+    // Credential resolution above stays outside: its failures never reached the merchant.
+    outcome.map_err(|error| classify_failure(request.method, error))
 }
 
 /// Repeats [`send_attempt`] on transient failures, behind the circuit breaker of `url`'s origin.
@@ -305,9 +267,8 @@ async fn send_attempt(
     auth: Option<&AuthHeader>,
     success: SuccessBody,
 ) -> Result<Vec<u8>> {
-    let authority = url.host_str().ok_or_else(|| {
-        BridgeError::InvalidMerchantUrl(format!("URL missing host: {}", request.merchant_url))
-    })?;
+    let url = request_url(url, request.path)?;
+    let target = RequestTarget::try_from(&url)?;
 
     let (nonce, body) = match &request.payload {
         TapPayload::Acro(context) => {
@@ -325,15 +286,14 @@ async fn send_attempt(
 
     let signature = signer.sign_request_with_nonce(
         request.method.as_str(),
-        authority,
-        request.path,
+        &target,
         &body,
         request.interaction_type,
         &nonce,
     )?;
 
     let mut builder = client
-        .request(request.method.into(), compose_request_url(url, request.path))
+        .request(request.method.into(), url)
         .header("Signature", &signature.signature)
         .header("Signature-Input", &signature.signature_input)
         .header("Signature-Agent", signature.agent_directory.as_ref())
@@ -749,57 +709,6 @@ mod tests {
     }
 
     #[test]
-    fn test_compose_request_url_no_trailing_slash() {
-        let base = Url::parse("https://merchant.example.com").unwrap();
-        assert_eq!(
-            compose_request_url(&base, "/checkout"),
-            "https://merchant.example.com/checkout"
-        );
-    }
-
-    #[test]
-    fn test_compose_request_url_trailing_slash() {
-        let base = Url::parse("https://merchant.example.com/").unwrap();
-        assert_eq!(
-            compose_request_url(&base, "/checkout"),
-            "https://merchant.example.com/checkout"
-        );
-    }
-
-    #[test]
-    fn test_compose_request_url_preserves_path_prefix() {
-        let base = Url::parse("https://merchant.example.com/api/v1").unwrap();
-        assert_eq!(
-            compose_request_url(&base, "/checkout"),
-            "https://merchant.example.com/api/v1/checkout"
-        );
-    }
-
-    #[test]
-    fn test_compose_request_url_prefix_with_trailing_slash() {
-        let base = Url::parse("https://merchant.example.com/api/v1/").unwrap();
-        assert_eq!(
-            compose_request_url(&base, "/checkout"),
-            "https://merchant.example.com/api/v1/checkout"
-        );
-    }
-
-    #[test]
-    fn test_compose_request_url_path_without_leading_slash() {
-        let base = Url::parse("https://merchant.example.com").unwrap();
-        assert_eq!(compose_request_url(&base, "checkout"), "https://merchant.example.com/checkout");
-    }
-
-    #[test]
-    fn test_compose_request_url_with_query_string_in_path() {
-        let base = Url::parse("https://merchant.example.com").unwrap();
-        assert_eq!(
-            compose_request_url(&base, "/checkout?intent=payment"),
-            "https://merchant.example.com/checkout?intent=payment"
-        );
-    }
-
-    #[test]
     fn test_build_url_with_query_simple() {
         let path = build_url_with_query("/products", &[("consumer_id", "user-123")]).unwrap();
         assert_eq!(path, "/products?consumer_id=user-123");
@@ -888,34 +797,5 @@ mod tests {
         // Non-printable ASCII should fail
         let with_control = "hello\x01world";
         assert!(validate_search_param(with_control, "search").is_err());
-    }
-
-    #[test]
-    fn test_reject_path_traversal_accepts_normal_paths() {
-        assert!(reject_path_traversal("/cart/items/abc-123").is_ok());
-        assert!(reject_path_traversal("/orders/xyz?consumer_id=user-1").is_ok());
-        assert!(reject_path_traversal("/subscriptions/sub_1/cancel").is_ok());
-        assert!(reject_path_traversal("/").is_ok());
-    }
-
-    #[test]
-    fn test_reject_path_traversal_rejects_double_dot() {
-        let err = reject_path_traversal("/cart/items/../../admin").unwrap_err();
-        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal"));
-        assert!(reject_path_traversal("/orders/..").is_err());
-        assert!(reject_path_traversal("../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn test_reject_path_traversal_rejects_single_dot() {
-        assert!(reject_path_traversal("/cart/./items").is_err());
-        assert!(reject_path_traversal("/.").is_err());
-    }
-
-    #[test]
-    fn test_reject_path_traversal_inspects_only_path_component() {
-        // ".." inside a query value is not a path segment and must not trigger.
-        assert!(reject_path_traversal("/products?search=..").is_ok());
-        assert!(reject_path_traversal("/products?note=foo/../bar").is_ok());
     }
 }

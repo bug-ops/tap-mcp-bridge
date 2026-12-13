@@ -18,17 +18,17 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use tap_mcp_bridge::{
     BridgeError,
     tap::{
-        InteractionType, TapSigner, TapVerifier,
+        InteractionType, RequestTarget, TapSigner, TapVerifier,
         acro::{ContextualData, DeviceData},
         apc::{Apc, CardData, PaymentMethod, RsaPublicKey},
         jwk::Jwk,
         signer::TapSignature,
     },
 };
+use url::Url;
 
 const METHOD: &str = "POST";
-const AUTHORITY: &str = "merchant.example.com";
-const PATH: &str = "/checkout";
+const URL: &str = "https://merchant.example.com/checkout";
 const BODY: &[u8] = br#"{"consumer_id":"bench-consumer","intent":"purchase"}"#;
 const NONCE: &str = "9f0c6f4e-5b0a-4c39-9a57-3f2f8a1d7e10";
 
@@ -40,46 +40,44 @@ fn signer() -> TapSigner {
     TapSigner::new(signing_key(), "bench-agent", "https://agent.example.com")
 }
 
-fn sign(signer: &TapSigner, body: &[u8]) -> TapSignature {
+fn target() -> RequestTarget {
+    RequestTarget::try_from(&Url::parse(URL).expect("url")).expect("target")
+}
+
+fn sign(signer: &TapSigner, target: &RequestTarget, body: &[u8]) -> TapSignature {
     signer
-        .sign_request(METHOD, AUTHORITY, PATH, body, InteractionType::Checkout)
+        .sign_request(METHOD, target, body, InteractionType::Checkout)
         .expect("sign request")
 }
 
 fn verify(
     verifier: &TapVerifier,
+    target: &RequestTarget,
     signed: &TapSignature,
     key: &VerifyingKey,
 ) -> Result<(), BridgeError> {
-    verifier.verify_request(
-        METHOD,
-        AUTHORITY,
-        PATH,
-        BODY,
-        &signed.signature,
-        &signed.signature_input,
-        key,
-    )
+    verifier.verify_request(METHOD, target, BODY, &signed.signature, &signed.signature_input, key)
 }
 
 fn bench_http_signatures(c: &mut Criterion) {
     let signer = signer();
     let key = signing_key().verifying_key();
+    let target = target();
 
     let mut group = c.benchmark_group("rfc9421");
     for len in [256, 16 * 1024] {
         let body = vec![b'a'; len];
         group.bench_with_input(BenchmarkId::new("sign_request", len), &body, |b, body| {
-            b.iter(|| sign(&signer, black_box(body)));
+            b.iter(|| sign(&signer, &target, black_box(body)));
         });
     }
 
-    let signed = sign(&signer, BODY);
+    let signed = sign(&signer, &target, BODY);
     group.bench_function("verify_request", |b| {
         b.iter_batched(
             || TapVerifier::new(1),
             |verifier| {
-                verify(&verifier, black_box(&signed), &key).expect("valid signature");
+                verify(&verifier, &target, black_box(&signed), &key).expect("valid signature");
                 verifier
             },
             BatchSize::SmallInput,
@@ -88,22 +86,25 @@ fn bench_http_signatures(c: &mut Criterion) {
     group.finish();
 }
 
-/// A full cache rejects fresh nonces only after sweeping every entry, so this is the eviction cost.
+/// A full cache rejects a fresh nonce after sweeping only the expired entries, so the cost should
+/// not grow with the occupancy.
 fn bench_replay_cache(c: &mut Criterion) {
     let signer = signer();
     let key = signing_key().verifying_key();
+    let target = target();
 
     let mut group = c.benchmark_group("replay_cache");
     for occupancy in [100, 1_000, 10_000] {
         let verifier = TapVerifier::new(occupancy);
         for _ in 0..occupancy {
-            verify(&verifier, &sign(&signer, BODY), &key).expect("cache has room");
+            verify(&verifier, &target, &sign(&signer, &target, BODY), &key)
+                .expect("cache has room");
         }
-        let fresh = sign(&signer, BODY);
+        let fresh = sign(&signer, &target, BODY);
 
         group.bench_function(BenchmarkId::new("sweep_when_full", occupancy), |b| {
             b.iter(|| {
-                let outcome = verify(&verifier, black_box(&fresh), &key);
+                let outcome = verify(&verifier, &target, black_box(&fresh), &key);
                 assert_matches!(outcome, Err(BridgeError::ReplayCacheSaturated));
             });
         });

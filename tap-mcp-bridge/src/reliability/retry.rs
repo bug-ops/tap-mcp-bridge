@@ -146,7 +146,8 @@ impl RetryPolicy {
 /// # Errors
 ///
 /// Returns the first non-retryable error, or the last error once all attempts
-/// are used up.
+/// are used up. If a later attempt yields [`BridgeError::CircuitOpen`], returns the error of the
+/// attempt before it, which says why the circuit opened.
 ///
 /// # Panics
 ///
@@ -162,6 +163,7 @@ where
 {
     assert!(policy.max_attempts > 0, "max_attempts must be at least 1");
     let mut attempt = 0;
+    let mut previous = None;
 
     loop {
         match operation().await {
@@ -172,6 +174,11 @@ where
                 return Ok(value);
             }
             Err(error) => {
+                if matches!(error, BridgeError::CircuitOpen)
+                    && let Some(previous) = previous.take()
+                {
+                    return Err(previous);
+                }
                 if attempt + 1 >= policy.max_attempts || !is_retryable(&error) {
                     return Err(error);
                 }
@@ -184,6 +191,7 @@ where
                     error = %error,
                     "Operation failed, retrying"
                 );
+                previous = Some(error);
                 tokio::time::sleep(delay).await;
                 attempt += 1;
             }
@@ -194,7 +202,7 @@ where
 /// Determines if an error is retryable.
 ///
 /// Returns `true` for transient network errors that might succeed on retry,
-/// such as timeouts, connection failures, and server errors.
+/// such as timeouts, connection failures, dropped requests, and server errors.
 ///
 /// Returns `false` for errors that indicate permanent failures or client-side
 /// issues that won't be resolved by retrying, such as validation errors,
@@ -222,6 +230,7 @@ where
 ///
 /// - HTTP timeouts
 /// - Connection failures
+/// - Requests dropped before a response arrived
 /// - Server errors (5xx status codes), including [`BridgeError::MerchantStatus`]
 ///
 /// # Non-Retryable Errors
@@ -230,6 +239,8 @@ where
 /// - Validation errors (indicate bad input)
 /// - Merchant protocol errors (indicate incompatibility)
 /// - Security errors (replay attacks, expired requests)
+/// - [`BridgeError::OutcomeUnknown`] and [`BridgeError::AcceptedResponseUnreadable`]: a write that
+///   may be in effect
 #[must_use]
 #[expect(
     clippy::match_same_arms,
@@ -238,8 +249,11 @@ where
 pub fn is_retryable(error: &BridgeError) -> bool {
     match error {
         BridgeError::HttpError(e) => {
-            // Retry on timeouts, connection errors, or server errors
-            e.is_timeout() || e.is_connect() || e.status().is_some_and(|s| s.is_server_error())
+            // Retry on timeouts, connection errors, dropped requests or server errors
+            e.is_timeout()
+                || e.is_connect()
+                || e.is_request()
+                || e.status().is_some_and(|s| s.is_server_error())
         }
         // Don't retry validation or crypto errors
         BridgeError::SignatureError(_)
@@ -278,6 +292,8 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         // A client error will not change on retry, a server error may
         BridgeError::MerchantStatus { status, .. } => status.is_server_error(),
         BridgeError::ResponseTooLarge { .. } | BridgeError::AcceptedResponseUnreadable => false,
+        // The write may already be in effect
+        BridgeError::OutcomeUnknown { .. } => false,
     }
 }
 
