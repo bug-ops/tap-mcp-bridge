@@ -62,7 +62,7 @@ Machine-parsable JSON for log aggregation and analysis:
 The server respects the `RUST_LOG` environment variable for filtering:
 
 ```bash
-# All logs (default: info)
+# Debug logs (default: info)
 export RUST_LOG=debug
 
 # Per-module filtering
@@ -71,6 +71,8 @@ export RUST_LOG=tap_mcp_server=debug,tap_mcp_bridge=info
 # Only errors
 export RUST_LOG=error
 ```
+
+Log targets of the `rmcp` crate are capped at `info`: no `RUST_LOG` value enables their `debug` or `trace` output.
 
 ### Contextual Fields
 
@@ -368,7 +370,7 @@ tap-mcp-server 2>&1 | jq '.span'
 
 ### Debug Logging
 
-For maximum verbosity during troubleshooting:
+For maximum verbosity during troubleshooting (`rmcp` targets stay at `info`):
 
 ```bash
 export LOG_FORMAT=pretty

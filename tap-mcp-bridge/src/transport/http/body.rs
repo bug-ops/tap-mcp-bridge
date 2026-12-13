@@ -114,7 +114,18 @@ fn excerpt(body: &[u8], sent: &[&str]) -> String {
 }
 
 fn printable(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    // Line separators and bidi controls are not `is_control`, yet break or reorder a log line.
+    text.chars()
+        .map(|c| match c {
+            '\u{61C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 /// Removes the start of a sent value that the read limit cut in two.
@@ -189,5 +200,11 @@ mod tests {
     #[test]
     fn test_excerpt_redacts_a_card_number_that_contains_the_zip() {
         assert_eq!(excerpt(b"4111941031111111", &SENT), "XXXX-XXXX-XXXX-XXXX");
+    }
+
+    #[test]
+    fn test_excerpt_replaces_line_separators_and_bidi_controls() {
+        let body = "a\u{2028}b\u{2029}c\u{202E}d\u{2066}e\u{200F}f\u{61C}g";
+        assert_eq!(excerpt(body.as_bytes(), &[]), "a b c d e f g");
     }
 }

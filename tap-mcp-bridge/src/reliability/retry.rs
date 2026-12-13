@@ -114,6 +114,9 @@ impl RetryPolicy {
 /// [`is_retryable`] are retried; any other error is returned at once, so that
 /// permanent failures are never repeated against a merchant.
 ///
+/// Wrap only operations that are safe to repeat, such as reads: a state-changing request whose
+/// failure is retryable may already have been applied.
+///
 /// # Examples
 ///
 /// ```
@@ -196,6 +199,10 @@ where
 /// Returns `false` for errors that indicate permanent failures or client-side
 /// issues that won't be resolved by retrying, such as validation errors,
 /// authentication failures, or protocol violations.
+///
+/// `true` means the failure looks transient, not that repeating the request is safe. A merchant
+/// may have applied a state-changing request (payment, order, cart, subscription) before the
+/// timeout, dropped connection or 5xx, so repeating it can pay or order twice.
 ///
 /// # Examples
 ///

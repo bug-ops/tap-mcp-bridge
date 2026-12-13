@@ -241,7 +241,7 @@ header = "X-API-Key"
 env_var = "MERCHANT_API_KEY"  # type = "bearer" needs only env_var
 ```
 
-The `[auth]` credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
+`[auth]` applies to product requests only, through the library functions `get_products_with` and `get_product_with`; cart, order, payment, checkout and browse requests do not send it. The credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
 
 ### Transport Configuration (TOML)
 

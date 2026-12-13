@@ -37,7 +37,7 @@ serde_json.workspace = true
 sha2.workspace = true
 signature.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 url.workspace = true

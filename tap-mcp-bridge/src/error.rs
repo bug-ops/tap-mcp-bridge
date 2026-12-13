@@ -201,8 +201,8 @@ pub enum BridgeError {
     ///
     /// This indicates the verifier capacity is below the workload's peak RPS
     /// times the 8-minute TAP validity window. Increase `TapVerifier::new`
-    /// capacity (recommended: `peak_RPS * 540` to cover the validity window plus
-    /// clock-skew tolerance) or apply upstream rate limiting. Requests rejected
+    /// capacity (recommended: `peak_RPS * 600` to cover the validity window plus
+    /// clock-skew tolerance at both ends) or apply upstream rate limiting. Requests rejected
     /// with this error are safe to retry once the cache drains.
     #[error("Replay-protection cache saturated; refusing fresh request to preserve replay window")]
     ReplayCacheSaturated,

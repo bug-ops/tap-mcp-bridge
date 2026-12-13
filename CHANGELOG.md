@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231)
+- `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231)
 - ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires
 - Merchant API key and Bearer auth are sent with product requests (#232)
 - The `process_payment` MCP tool is rate limited (#250)
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240)
 - `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at `RUST_LOG=debug` or `trace`
 - Parse errors for successful merchant responses no longer quote response values
+- `rmcp` is held at 3.12 so that `tools/call` with `"arguments": null` keeps working
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)
 - Bump `rustls` to 0.23.46, `rustls-webpki` to 0.103.16, `webpki-root-certs` to 1.0.10 to clear RUSTSEC-2026-0382/0383 and the rustls resumption advisory failing the Security Audit job (#309)
 - Pin `rust-toolchain.toml` to `nightly-2026-08-14` instead of the floating `nightly` channel — a later nightly (rustc 1.100.0-nightly, 2026-08-21) hit an internal compiler error (`unexpected rigid alias in layout_of after normalization`) in clippy's `large_futures` pass on this codebase's async fns with opaque return types, failing `cargo clippy --all-targets --all-features -- -D warnings` workspace-wide

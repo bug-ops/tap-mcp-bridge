@@ -242,7 +242,7 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
 
         Err(BridgeError::ReplayCacheSaturated) => {
             eprintln!("   ✗ Replay-protection cache saturated");
-            eprintln!("   → Fix: Increase TapVerifier capacity (peak_RPS × 540)");
+            eprintln!("   → Fix: Increase TapVerifier capacity (peak_RPS × 600)");
             eprintln!("   → Fix: Apply upstream rate limiting");
             eprintln!("   → Retry: Safe to retry once the cache drains");
         }
