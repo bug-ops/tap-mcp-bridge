@@ -14,7 +14,7 @@ use crate::{
         context::ConsumerContext,
         http::{
             HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            validate_search_param,
+            parse_response, validate_search_param,
         },
         models::{Product, ProductCatalog},
     },
@@ -186,9 +186,7 @@ pub async fn get_products_with<M: MerchantApi>(
     // Note: For now, we're using the standard response format since DefaultMerchant
     // uses identity conversion. Custom merchant implementations can deserialize
     // their own format and convert via to_standard_catalog.
-    let catalog: ProductCatalogResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse catalog: {e}"))
-    })?;
+    let catalog: ProductCatalogResponse = parse_response(&response, "catalog")?;
 
     Ok(ProductCatalog {
         products: catalog.products,
@@ -276,9 +274,7 @@ pub async fn get_product_with<M: MerchantApi>(
     })
     .await?;
 
-    let product: Product = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse product: {e}"))
-    })?;
+    let product: Product = parse_response(&response, "product")?;
 
     Ok(product)
 }

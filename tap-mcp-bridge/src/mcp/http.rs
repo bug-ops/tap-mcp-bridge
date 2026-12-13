@@ -12,6 +12,7 @@ use std::{
 use lru::LruCache;
 use reqwest::Client;
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::error::Category;
 use tracing::instrument;
 use url::Url;
 
@@ -358,6 +359,28 @@ async fn send_attempt(
         ExcerptPolicy::Include(&sent)
     };
     read_response(response, excerpt, request.method).await
+}
+
+/// Parses the body of a successful response to a read, naming it `what` in the error.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::MerchantError`] with the kind and position of the failure only: the
+/// parser's message quotes merchant values, which may echo credentials.
+pub(crate) fn parse_response<T: DeserializeOwned>(body: &[u8], what: &str) -> Result<T> {
+    serde_json::from_slice(body).map_err(|e| {
+        let kind = match e.classify() {
+            Category::Io => "read",
+            Category::Syntax => "syntax",
+            Category::Data => "unexpected data",
+            Category::Eof => "truncated input",
+        };
+        BridgeError::MerchantError(format!(
+            "failed to parse {what}: {kind} error at line {} column {}",
+            e.line(),
+            e.column()
+        ))
+    })
 }
 
 /// Parses the body of a successful response to a state-changing request.

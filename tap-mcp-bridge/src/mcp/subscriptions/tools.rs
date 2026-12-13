@@ -17,7 +17,7 @@ use crate::{
         context::ConsumerContext,
         http::{
             HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted,
+            parse_accepted, parse_response,
         },
         models::{Address, CurrencyCode},
     },
@@ -323,9 +323,7 @@ pub async fn get_subscription_plans(
     })
     .await?;
 
-    let catalog: PlanCatalog = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse plan catalog: {e}"))
-    })?;
+    let catalog: PlanCatalog = parse_response(&response, "plan catalog")?;
 
     Ok(catalog)
 }
@@ -360,9 +358,7 @@ pub async fn get_subscription_plan(
     })
     .await?;
 
-    let plan: SubscriptionPlan = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse plan: {e}"))
-    })?;
+    let plan: SubscriptionPlan = parse_response(&response, "plan")?;
 
     Ok(plan)
 }
@@ -467,9 +463,7 @@ pub async fn get_subscription(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse subscription: {e}"))
-    })?;
+    let subscription: SubscriptionResponse = parse_response(&response, "subscription")?;
 
     Ok(subscription)
 }
@@ -745,9 +739,7 @@ pub async fn get_usage(signer: &TapSigner, params: GetUsageParams) -> Result<Usa
     })
     .await?;
 
-    let usage_summary: UsageSummary = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse usage summary: {e}"))
-    })?;
+    let usage_summary: UsageSummary = parse_response(&response, "usage summary")?;
 
     Ok(usage_summary)
 }

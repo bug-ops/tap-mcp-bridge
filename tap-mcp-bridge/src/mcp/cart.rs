@@ -12,7 +12,7 @@ use crate::{
         context::ConsumerContext,
         http::{
             HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted,
+            parse_accepted, parse_response,
         },
         models::CartState,
     },
@@ -158,9 +158,7 @@ pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartS
     })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_response(&response, "cart state")?;
 
     Ok(cart)
 }

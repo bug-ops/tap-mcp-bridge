@@ -12,7 +12,7 @@ use crate::{
         context::ConsumerContext,
         http::{
             HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted,
+            parse_accepted, parse_response,
         },
         models::{Address, Order},
     },
@@ -208,9 +208,7 @@ pub async fn get_order(signer: &TapSigner, params: GetOrderParams) -> Result<Ord
     })
     .await?;
 
-    let order: Order = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse order: {e}"))
-    })?;
+    let order: Order = parse_response(&response, "order")?;
 
     Ok(order)
 }

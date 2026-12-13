@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation no longer claims a Prometheus metrics endpoint (#238)
 - `checkout_with_tap` and `browse_merchant` no longer fail on a 2xx with a truncated or oversized body (#245)
 - Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240)
+- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at `RUST_LOG=debug` or `trace`
+- Parse errors for successful merchant responses no longer quote response values
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)
 - Bump `rustls` to 0.23.46, `rustls-webpki` to 0.103.16, `webpki-root-certs` to 1.0.10 to clear RUSTSEC-2026-0382/0383 and the rustls resumption advisory failing the Security Audit job (#309)
 - Pin `rust-toolchain.toml` to `nightly-2026-08-14` instead of the floating `nightly` channel — a later nightly (rustc 1.100.0-nightly, 2026-08-21) hit an internal compiler error (`unexpected rigid alias in layout_of after normalization`) in clippy's `large_futures` pass on this codebase's async fns with opaque return types, failing `cargo clippy --all-targets --all-features -- -D warnings` workspace-wide
