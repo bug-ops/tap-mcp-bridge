@@ -154,7 +154,7 @@ Each health check returns one of:
 
 ### Available Checks
 
-1. **signing_key**: Verifies Ed25519 signing key is loaded and accessible
+1. **signing_key**: Verifies the signing key (Ed25519 or RSA) is loaded and accessible
 2. **jwks_generation**: Verifies JWKS generation works correctly
 
 ## Request Correlation
@@ -203,7 +203,8 @@ This enables end-to-end request tracing.
 | `RUST_LOG` | `info` | Log level filter (see [tracing-subscriber](https://docs.rs/tracing-subscriber)) |
 | `TAP_AGENT_ID` | (required) | Agent identifier |
 | `TAP_AGENT_DIRECTORY` | (required) | Agent directory URL |
-| `TAP_SIGNING_KEY` | (required) | Ed25519 private key (hex) |
+| `TAP_SIGNING_ALGORITHM` | `ed25519` | Signature algorithm: `ed25519` or `rsa-pss-sha256` |
+| `TAP_SIGNING_KEY` | (required) | Private key. `ed25519`: 64 hex characters. `rsa-pss-sha256`: base64 of an unencrypted PKCS#8 DER RSA key, 2048 to 8192 bits, on one line |
 
 ### Development Configuration
 
@@ -213,7 +214,8 @@ export LOG_FORMAT=pretty
 export RUST_LOG=debug
 export TAP_AGENT_ID=dev-agent-123
 export TAP_AGENT_DIRECTORY=https://dev.agent.example.com
-export TAP_SIGNING_KEY=0000000000000000000000000000000000000000000000000000000000000000
+# Throwaway Ed25519 key, new on every run
+export TAP_SIGNING_KEY="$(openssl rand -hex 32)"
 
 tap-mcp-server
 ```
@@ -226,9 +228,23 @@ export LOG_FORMAT=json
 export RUST_LOG=info
 export TAP_AGENT_ID=prod-agent-456
 export TAP_AGENT_DIRECTORY=https://agent.example.com
-export TAP_SIGNING_KEY=$(cat /secure/signing-key.hex)
+export TAP_SIGNING_KEY="$(cat /secure/signing-key.hex)"
 
 tap-mcp-server
+```
+
+To sign with RSA-PSS instead, set the algorithm and supply an RSA key. Create the key file once, readable only by its owner:
+
+```bash
+(umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER \
+  | openssl base64 -A > /secure/signing-key.b64)
+```
+
+Then start the server with it:
+
+```bash
+export TAP_SIGNING_ALGORITHM=rsa-pss-sha256
+export TAP_SIGNING_KEY="$(cat /secure/signing-key.b64)"
 ```
 
 ## Production Deployment
@@ -345,8 +361,8 @@ tap-mcp-server 2>/dev/null | jq .
 # Check which check is failing
 tap-mcp-server 2>&1 | grep -i "health\|check"
 
-# Verify signing key is loaded
-echo $TAP_SIGNING_KEY | wc -c  # Should be 64 hex chars + newline = 65
+# Check the key length without printing the key
+printf '%s' "$TAP_SIGNING_KEY" | wc -c  # ed25519: 64; rsa-pss-sha256: about 1600 or more
 
 # Test JWKS generation manually
 # (Run in separate terminal with server running)

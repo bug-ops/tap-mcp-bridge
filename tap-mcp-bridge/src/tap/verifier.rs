@@ -13,7 +13,7 @@ use tracing::{debug, instrument, warn};
 use crate::{
     error::{BridgeError, Result},
     tap::{
-        CLOCK_SKEW_TOLERANCE_SECS, RequestTarget, TAP_MAX_VALIDITY_WINDOW_SECS,
+        CLOCK_SKEW_TOLERANCE_SECS, RequestTarget, SignatureAlgorithm, TAP_MAX_VALIDITY_WINDOW_SECS,
         signer::{SignatureParams, TapSigner},
     },
 };
@@ -236,7 +236,8 @@ impl TapVerifier {
         // Note: In a full implementation we would parse the list of covered components.
         // For TAP, we enforce specific components.
 
-        let params = SignatureParams { created, expires, keyid, nonce: &nonce, tag };
+        let alg = SignatureAlgorithm::Ed25519;
+        let params = SignatureParams { created, expires, keyid, alg, nonce: &nonce, tag };
         let signature_base =
             TapSigner::build_signature_base(method, target, &content_digest, params);
 
@@ -528,7 +529,11 @@ mod tests {
         expires: u64,
     ) -> (String, String) {
         let digest = TapSigner::compute_content_digest(b"test");
-        let params = SignatureParams { created, expires, keyid: "k", nonce: "n", tag: "t" };
+        let alg = SignatureAlgorithm::Ed25519;
+        let keyid = uuid::Uuid::new_v4().to_string();
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let params =
+            SignatureParams { created, expires, keyid: &keyid, alg, nonce: &nonce, tag: "t" };
         let base = TapSigner::build_signature_base(
             "POST",
             &target("https://merchant.com/checkout"),
@@ -543,8 +548,8 @@ mod tests {
             )
         );
         let input = format!(
-            "sig1=(\"@method\");created={created};expires={expires};nonce=\"n\";tag=\"t\";keyid=\"\
-             k\""
+            "sig1=(\"@method\");created={created};expires={expires};nonce=\"{nonce}\";tag=\"t\";\
+             keyid=\"{keyid}\""
         );
         (signature, input)
     }

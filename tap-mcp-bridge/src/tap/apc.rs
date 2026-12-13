@@ -16,7 +16,7 @@
 //! - **Nonce correlation**: APC nonce MUST match HTTP signature nonce
 //! - **Kid matching**: APC kid SHOULD match HTTP signature keyid
 //! - **Signature**: Signs all fields except the signature field itself
-//! - **Algorithm**: Uses Ed25519 (same key as HTTP signatures)
+//! - **Algorithm**: That of the agent's key (the same key as HTTP signatures)
 //! - **PCI-DSS Compliance**: Sensitive payment data must be encrypted
 //!
 //! # Examples
@@ -58,12 +58,11 @@
 //! let apc = signer.generate_apc("nonce-unique-123", &payment_method, &merchant_key)?;
 //!
 //! println!("APC nonce: {}", apc.nonce);
-//! println!("Algorithm: {}", apc.alg);
+//! println!("Algorithm: {}", apc.alg.as_str());
 //! # Ok(())
 //! # }
 //! ```
 
-use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -71,7 +70,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use crate::tap::jwe::RsaPublicKey;
 use crate::{
     error::{BridgeError, Result},
-    tap::{canonical_json, sign_base},
+    tap::{AgentSigningKey, SignatureAlgorithm, canonical_json, sign_base},
 };
 
 /// Agentic Payment Container (APC).
@@ -84,7 +83,7 @@ use crate::{
 /// - `nonce` must match HTTP Message Signature nonce
 /// - `kid` should match HTTP Message Signature keyid
 /// - `signature` covers all fields except itself
-/// - Signature uses same Ed25519 key as HTTP signatures
+/// - Signature uses the same key as HTTP signatures
 /// - Payment data must be encrypted (PCI-DSS compliance)
 ///
 /// # Security Considerations
@@ -128,7 +127,7 @@ use crate::{
 ///
 /// let apc = signer.generate_apc("nonce", &PaymentMethod::Card(card), &merchant_key)?;
 /// assert_eq!(apc.nonce, "nonce");
-/// assert_eq!(apc.alg, "ed25519");
+/// assert_eq!(apc.alg.as_str(), "ed25519");
 /// # Ok(())
 /// # }
 /// ```
@@ -144,8 +143,8 @@ pub struct Apc {
     /// Public key identifier (JWK thumbprint).
     pub kid: String,
 
-    /// Signature algorithm (always "ed25519").
-    pub alg: String,
+    /// Algorithm of `signature`.
+    pub alg: SignatureAlgorithm,
 
     /// Base64url-encoded signature over all other fields.
     pub signature: String,
@@ -159,7 +158,7 @@ impl Apc {
     /// * `nonce` - Nonce (must match HTTP signature nonce)
     /// * `encrypted_payment_data` - JWE-encrypted payment credentials
     /// * `kid` - Public key identifier (JWK thumbprint)
-    /// * `signing_key` - Ed25519 signing key
+    /// * `signing_key` - The agent's private key
     ///
     /// # Errors
     ///
@@ -169,16 +168,19 @@ impl Apc {
     ///
     /// ```
     /// use ed25519_dalek::SigningKey;
-    /// use tap_mcp_bridge::tap::apc::Apc;
+    /// use tap_mcp_bridge::tap::{AgentSigningKey, apc::Apc};
     ///
     /// # fn example() -> tap_mcp_bridge::error::Result<()> {
-    /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+    /// # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+    /// #     .expect("system random")
+    /// #     .expose();
+    /// let signing_key = AgentSigningKey::from(SigningKey::from_bytes(&seed));
     ///
     /// let apc = Apc::create("test-nonce", "encrypted-payment-data-jwe", "test-kid", &signing_key)?;
     ///
     /// assert_eq!(apc.nonce, "test-nonce");
     /// assert_eq!(apc.kid, "test-kid");
-    /// assert_eq!(apc.alg, "ed25519");
+    /// assert_eq!(apc.alg.as_str(), "ed25519");
     /// assert!(!apc.signature.is_empty());
     /// # Ok(())
     /// # }
@@ -187,19 +189,19 @@ impl Apc {
         nonce: &str,
         encrypted_payment_data: &str,
         kid: &str,
-        signing_key: &SigningKey,
+        signing_key: &AgentSigningKey,
     ) -> Result<Self> {
         // Create unsigned APC
         let mut apc = Self {
             nonce: nonce.to_owned(),
             encrypted_payment_data: encrypted_payment_data.to_owned(),
             kid: kid.to_owned(),
-            alg: "ed25519".to_owned(),
+            alg: signing_key.algorithm(),
             signature: String::new(), // Placeholder
         };
 
         // Generate signature over all fields except signature
-        apc.signature = sign_base(&apc.signature_base()?, signing_key);
+        apc.signature = sign_base(&apc.signature_base()?, signing_key)?;
 
         Ok(apc)
     }
@@ -217,7 +219,7 @@ impl Apc {
             #[serde(rename = "encryptedPaymentData")]
             encrypted_payment_data: &'a str,
             kid: &'a str,
-            alg: &'a str,
+            alg: SignatureAlgorithm,
         }
 
         // Serialize to JSON without signature field
@@ -225,7 +227,7 @@ impl Apc {
             nonce: &self.nonce,
             encrypted_payment_data: &self.encrypted_payment_data,
             kid: &self.kid,
-            alg: &self.alg,
+            alg: self.alg,
         };
 
         canonical_json("APC", &base)
@@ -784,6 +786,7 @@ impl<'a> From<&'a PaymentMethod> for PaymentMethodWire<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tap::test_signing_key;
 
     #[test]
     fn test_zeroize_wipes_the_secret_fields() {
@@ -822,7 +825,7 @@ mod tests {
         #[serde(rename = "encryptedPaymentData")]
         encrypted_payment_data: &'a str,
         kid: &'a str,
-        alg: &'a str,
+        alg: SignatureAlgorithm,
     }
 
     // Helper function to create test RSA public key
@@ -843,7 +846,7 @@ mwIDAQAB
 
     #[test]
     fn test_apc_creation() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
 
         let apc = Apc::create("test-nonce", "encrypted-data", "test-kid", &signing_key);
 
@@ -852,13 +855,13 @@ mwIDAQAB
         assert_eq!(apc.nonce, "test-nonce");
         assert_eq!(apc.encrypted_payment_data, "encrypted-data");
         assert_eq!(apc.kid, "test-kid");
-        assert_eq!(apc.alg, "ed25519");
+        assert_eq!(apc.alg, SignatureAlgorithm::Ed25519);
         assert_ne!(apc.signature, "");
     }
 
     #[test]
     fn test_apc_signature_not_empty() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let apc = Apc::create("nonce", "encrypted", "kid", &signing_key).unwrap();
 
         assert_ne!(apc.signature, "");
@@ -870,8 +873,9 @@ mwIDAQAB
     fn test_apc_signature_verifiable() {
         use ed25519_dalek::{Signature, Verifier};
 
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let verifying_key = signing_key.verifying_key();
+        let raw_key = test_signing_key();
+        let verifying_key = raw_key.verifying_key();
+        let signing_key = AgentSigningKey::from(raw_key);
 
         let apc = Apc::create("test-nonce", "encrypted-data", "test-kid", &signing_key).unwrap();
 
@@ -880,7 +884,7 @@ mwIDAQAB
             nonce: &apc.nonce,
             encrypted_payment_data: &apc.encrypted_payment_data,
             kid: &apc.kid,
-            alg: &apc.alg,
+            alg: apc.alg,
         };
 
         let signature_base = serde_json::to_string(&base).unwrap();
@@ -904,8 +908,8 @@ mwIDAQAB
 
     #[test]
     fn test_apc_different_keys_different_signatures() {
-        let key1 = SigningKey::from_bytes(&[0u8; 32]);
-        let key2 = SigningKey::from_bytes(&[1u8; 32]);
+        let key1 = AgentSigningKey::from(test_signing_key());
+        let key2 = AgentSigningKey::from(test_signing_key());
 
         let apc1 = Apc::create("nonce", "encrypted", "kid", &key1).unwrap();
         let apc2 = Apc::create("nonce", "encrypted", "kid", &key2).unwrap();
@@ -918,7 +922,7 @@ mwIDAQAB
 
     #[test]
     fn test_apc_different_data_different_signatures() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
 
         let apc1 = Apc::create("nonce", "encrypted-data-1", "kid", &signing_key).unwrap();
         let apc2 = Apc::create("nonce", "encrypted-data-2", "kid", &signing_key).unwrap();
@@ -931,7 +935,7 @@ mwIDAQAB
 
     #[test]
     fn test_apc_serialization() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let apc = Apc::create("nonce", "encrypted", "kid", &signing_key).unwrap();
 
         let json = serde_json::to_string(&apc).unwrap();
@@ -954,7 +958,7 @@ mwIDAQAB
         assert_eq!(apc.nonce, "test-nonce");
         assert_eq!(apc.encrypted_payment_data, "encrypted-data");
         assert_eq!(apc.kid, "test-kid");
-        assert_eq!(apc.alg, "ed25519");
+        assert_eq!(apc.alg, SignatureAlgorithm::Ed25519);
         assert_eq!(apc.signature, "abc123");
     }
 
@@ -1189,7 +1193,7 @@ mwIDAQAB
     #[test]
     fn test_apc_nonce_matches_requirement() {
         // Verify that APC nonce can match HTTP signature nonce
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let http_nonce = "shared-nonce-12345";
 
         let apc = Apc::create(http_nonce, "encrypted", "kid", &signing_key).unwrap();
@@ -1200,7 +1204,7 @@ mwIDAQAB
     #[test]
     fn test_apc_kid_matches_requirement() {
         // Verify that APC kid can match HTTP signature keyid
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let keyid = "shared-keyid-12345";
 
         let apc = Apc::create("nonce", "encrypted", keyid, &signing_key).unwrap();
@@ -1210,7 +1214,7 @@ mwIDAQAB
 
     #[test]
     fn test_signature_base_excludes_signature() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let mut apc = Apc::create("nonce", "encrypted", "kid", &signing_key).unwrap();
 
         // Modify signature to verify it's excluded from signature base

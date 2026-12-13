@@ -2,7 +2,7 @@
 //!
 //! This module implements [RFC 7517](https://www.rfc-editor.org/rfc/rfc7517.html)
 //! JSON Web Key (JWK) format and [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638.html)
-//! JWK Thumbprint computation for Ed25519 public keys.
+//! JWK Thumbprint computation for Ed25519 and RSA public keys.
 //!
 //! # TAP Requirement
 //!
@@ -25,12 +25,14 @@
 //! }
 //! ```
 //!
+//! RSA public keys have `kty` "RSA" with `n` and `e` in place of `crv` and `x`, and no `alg`.
+//!
 //! # JWK Thumbprint
 //!
 //! Per RFC 7638, the JWK thumbprint is computed as:
 //!
 //! 1. Create canonical JWK JSON (lexicographic field ordering):
-//!    `{"crv":"Ed25519","kty":"OKP","x":"..."}`
+//!    `{"crv":"Ed25519","kty":"OKP","x":"..."}`, or `{"e":"...","kty":"RSA","n":"..."}` for RSA
 //! 2. Compute SHA-256 hash of the canonical JSON
 //! 3. Base64url-encode the hash (no padding)
 //!
@@ -47,15 +49,13 @@
 //!
 //! ```rust
 //! use ed25519_dalek::SigningKey;
-//! use tap_mcp_bridge::tap::jwk::Jwk;
+//! use tap_mcp_bridge::tap::jwk::{Jwk, JwsAlgorithm};
 //!
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let verifying_key = signing_key.verifying_key();
 //! let jwk = Jwk::from_verifying_key(&verifying_key);
 //!
-//! assert_eq!(jwk.kty, "OKP");
-//! assert_eq!(jwk.crv, "Ed25519");
-//! assert_eq!(jwk.alg, "EdDSA");
+//! assert_eq!(jwk.alg, Some(JwsAlgorithm::EdDsa));
 //! assert_eq!(jwk.key_use, "verify");
 //! ```
 //!
@@ -78,41 +78,70 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// JSON Web Key (JWK) for Ed25519 public key.
+/// JWS algorithm named in the `alg` member of a JWK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JwsAlgorithm {
+    /// Edwards-curve signatures (RFC 8037).
+    #[serde(rename = "EdDSA")]
+    EdDsa,
+    /// RSASSA-PSS with SHA-256 and a digest-length salt (RFC 7518).
+    #[serde(rename = "PS256")]
+    Ps256,
+}
+
+/// Public key members of a JWK, which depend on the key type `kty`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kty")]
+pub enum JwkKey {
+    /// Octet key pair (RFC 8037).
+    #[serde(rename = "OKP")]
+    Okp {
+        /// Curve, "Ed25519".
+        crv: String,
+        /// Public key (base64url, no padding).
+        x: String,
+    },
+    /// RSA public key (RFC 7518 section 6.3.1).
+    #[serde(rename = "RSA")]
+    Rsa {
+        /// Modulus (base64url, no padding).
+        n: String,
+        /// Public exponent (base64url, no padding).
+        e: String,
+    },
+}
+
+/// JSON Web Key (JWK) of an agent's public key.
 ///
-/// Represents an Ed25519 public key in JWK format per RFC 7517.
+/// Represents an Ed25519 or RSA public key in JWK format per RFC 7517.
 /// The `kid` field contains the JWK thumbprint (RFC 7638), which
 /// MUST match the `keyid` used in HTTP Message Signatures.
 ///
 /// # Examples
 ///
 /// ```
-/// # use ed25519_dalek::SigningKey;
-/// use tap_mcp_bridge::tap::jwk::Jwk;
+/// use ed25519_dalek::SigningKey;
+/// use tap_mcp_bridge::tap::jwk::{Jwk, JwkKey, JwsAlgorithm};
 ///
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-/// let verifying_key = signing_key.verifying_key();
-/// let jwk = Jwk::from_verifying_key(&verifying_key);
+/// let jwk = Jwk::from_verifying_key(&signing_key.verifying_key());
 ///
-/// assert_eq!(jwk.kty, "OKP");
-/// assert_eq!(jwk.crv, "Ed25519");
-/// assert_eq!(jwk.alg, "EdDSA");
+/// assert!(matches!(&jwk.key, JwkKey::Okp { crv, .. } if crv == "Ed25519"));
+/// assert_eq!(jwk.alg, Some(JwsAlgorithm::EdDsa));
 /// assert_eq!(jwk.key_use, "verify");
-/// assert!(!jwk.x.is_empty());
 /// assert!(!jwk.kid.is_empty());
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Jwk {
-    /// Key type (always "OKP" for Ed25519).
-    pub kty: String,
-    /// Curve (always "Ed25519").
-    pub crv: String,
-    /// Public key coordinate (base64url-encoded, no padding).
-    pub x: String,
+    /// Key type and public key.
+    #[serde(flatten)]
+    pub key: JwkKey,
     /// Key ID (JWK thumbprint per RFC 7638).
     pub kid: String,
-    /// Algorithm (always `"EdDSA"`).
-    pub alg: String,
+    /// Algorithm the key is restricted to. Absent for RSA keys, which sign with two salt
+    /// lengths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alg: Option<JwsAlgorithm>,
     /// Key usage (always "verify" for public keys).
     #[serde(rename = "use")]
     pub key_use: String,
@@ -121,13 +150,8 @@ pub struct Jwk {
 impl Jwk {
     /// Creates a JWK from an Ed25519 `VerifyingKey`.
     ///
-    /// Generates a JWK with all required fields populated:
-    /// - `kty`: "OKP" (Octet Key Pair)
-    /// - `crv`: "Ed25519"
-    /// - `x`: Base64url-encoded public key (no padding)
-    /// - `kid`: JWK thumbprint (RFC 7638)
-    /// - `alg`: `"EdDSA"`
-    /// - `use`: "verify"
+    /// The JWK has `kty` "OKP", `crv` "Ed25519", `alg` `EdDSA` and `use` "verify", and its
+    /// `kid` is the JWK thumbprint (RFC 7638).
     ///
     /// # Examples
     ///
@@ -136,13 +160,9 @@ impl Jwk {
     /// use tap_mcp_bridge::tap::jwk::Jwk;
     ///
     /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-    /// let verifying_key = signing_key.verifying_key();
-    /// let jwk = Jwk::from_verifying_key(&verifying_key);
+    /// let jwk = Jwk::from_verifying_key(&signing_key.verifying_key());
     ///
-    /// assert_eq!(jwk.kty, "OKP");
-    /// assert_eq!(jwk.crv, "Ed25519");
-    /// assert_eq!(jwk.alg, "EdDSA");
-    /// assert_eq!(jwk.key_use, "verify");
+    /// assert_eq!(jwk.kid, jwk.compute_thumbprint());
     /// ```
     #[must_use]
     pub fn from_verifying_key(verifying_key: &VerifyingKey) -> Self {
@@ -152,19 +172,13 @@ impl Jwk {
             verifying_key.as_bytes(),
         );
 
-        // Create JWK for thumbprint computation
-        let jwk = Self {
-            kty: "OKP".to_owned(),
-            crv: "Ed25519".to_owned(),
-            x,
-            kid: String::new(), // Will be computed below
-            alg: "EdDSA".to_owned(),
-            key_use: "verify".to_owned(),
-        };
+        Self::new(JwkKey::Okp { crv: "Ed25519".to_owned(), x }, Some(JwsAlgorithm::EdDsa))
+    }
 
-        // Compute JWK thumbprint for kid
+    /// A verification key whose `kid` is its thumbprint.
+    pub(crate) fn new(key: JwkKey, alg: Option<JwsAlgorithm>) -> Self {
+        let jwk = Self { key, kid: String::new(), alg, key_use: "verify".to_owned() };
         let kid = jwk.compute_thumbprint();
-
         Self { kid, ..jwk }
     }
 
@@ -172,7 +186,7 @@ impl Jwk {
     ///
     /// The thumbprint is computed as:
     /// 1. Create canonical JWK JSON (lexicographic field ordering):
-    ///    `{"crv":"Ed25519","kty":"OKP","x":"..."}`
+    ///    `{"crv":"Ed25519","kty":"OKP","x":"..."}` or `{"e":"...","kty":"RSA","n":"..."}`
     /// 2. Compute SHA-256 hash of the canonical JSON
     /// 3. Base64url-encode the hash (no padding)
     ///
@@ -194,10 +208,11 @@ impl Jwk {
     /// ```
     #[must_use]
     pub fn compute_thumbprint(&self) -> String {
-        // RFC 7638 requires canonical JSON with lexicographic field ordering
-        // For Ed25519 OKP keys: {"crv":"Ed25519","kty":"OKP","x":"..."}
-        let canonical_jwk =
-            format!(r#"{{"crv":"{}","kty":"{}","x":"{}"}}"#, self.crv, self.kty, self.x);
+        // RFC 7638: only the required members of the key type, in lexicographic order
+        let canonical_jwk = match &self.key {
+            JwkKey::Okp { crv, x } => format!(r#"{{"crv":"{crv}","kty":"OKP","x":"{x}"}}"#),
+            JwkKey::Rsa { n, e } => format!(r#"{{"e":"{e}","kty":"RSA","n":"{n}"}}"#),
+        };
 
         // Compute SHA-256 hash
         let hash = Sha256::digest(canonical_jwk.as_bytes());
@@ -293,11 +308,12 @@ mod tests {
         let verifying_key = signing_key.verifying_key();
         let jwk = Jwk::from_verifying_key(&verifying_key);
 
-        assert_eq!(jwk.kty, "OKP");
-        assert_eq!(jwk.crv, "Ed25519");
-        assert_eq!(jwk.alg, "EdDSA");
+        assert!(matches!(
+            &jwk.key,
+            JwkKey::Okp { crv, x } if crv == "Ed25519" && !x.is_empty()
+        ));
+        assert_eq!(jwk.alg, Some(JwsAlgorithm::EdDsa));
         assert_eq!(jwk.key_use, "verify");
-        assert_ne!(jwk.x, "");
         assert_ne!(jwk.kid, "");
         assert_eq!(jwk.kid.len(), 43, "SHA-256 base64url is 43 chars");
     }
@@ -400,11 +416,10 @@ mod tests {
 
         let jwks: Jwks = serde_json::from_str(json).expect("deserialization should succeed");
         assert_eq!(jwks.keys.len(), 1);
-        assert_eq!(jwks.keys[0].kty, "OKP");
-        assert_eq!(jwks.keys[0].crv, "Ed25519");
-        assert_eq!(jwks.keys[0].x, "test");
+        let key = JwkKey::Okp { crv: "Ed25519".to_owned(), x: "test".to_owned() };
+        assert_eq!(jwks.keys[0].key, key);
         assert_eq!(jwks.keys[0].kid, "test-kid");
-        assert_eq!(jwks.keys[0].alg, "EdDSA");
+        assert_eq!(jwks.keys[0].alg, Some(JwsAlgorithm::EdDsa));
         assert_eq!(jwks.keys[0].key_use, "verify");
     }
 
@@ -432,7 +447,7 @@ mod tests {
         let jwk2 = Jwk::from_verifying_key(&key2.verifying_key());
 
         assert_ne!(jwk1.kid, jwk2.kid, "different keys must have different thumbprints");
-        assert_ne!(jwk1.x, jwk2.x, "different keys must have different public key values");
+        assert_ne!(jwk1.key, jwk2.key, "different keys must have different public key values");
     }
 
     #[test]
@@ -444,6 +459,6 @@ mod tests {
         let jwk2 = Jwk::from_verifying_key(&verifying_key);
 
         assert_eq!(jwk1.kid, jwk2.kid, "same key must produce same thumbprint");
-        assert_eq!(jwk1.x, jwk2.x, "same key must produce same public key value");
+        assert_eq!(jwk1.key, jwk2.key, "same key must produce same public key value");
     }
 }

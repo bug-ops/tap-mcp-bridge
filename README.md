@@ -47,6 +47,51 @@ Configure your MCP client (Claude Desktop, etc.):
 }
 ```
 
+The server reads these environment variables:
+
+| Variable | Required | Value |
+|----------|----------|-------|
+| `TAP_AGENT_ID` | Yes | Agent identifier: letters, digits, `-` and `_`, up to 64 characters |
+| `TAP_AGENT_DIRECTORY` | Yes | HTTPS URL of your agent directory |
+| `TAP_SIGNING_ALGORITHM` | No | `ed25519` (default) or `rsa-pss-sha256` |
+| `TAP_SIGNING_KEY` | Yes | Private key, encoded as the algorithm requires (see below) |
+| `RUST_LOG` | No | Log level, `info` by default |
+
+### Signing Key
+
+Use Ed25519 unless your merchant accepts only RSA.
+
+**Ed25519** takes a 32-byte seed as 64 hex characters:
+
+```bash
+openssl rand -hex 32
+```
+
+**RSA-PSS-SHA256** takes an unencrypted PKCS#8 DER private key of 2048 to 8192 bits, as standard base64 on one line. PEM and PKCS#1 keys are rejected.
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER | openssl base64 -A
+```
+
+Put the output into `TAP_SIGNING_KEY` and select the algorithm:
+
+```json
+"env": {
+  "TAP_AGENT_ID": "your-agent-id",
+  "TAP_AGENT_DIRECTORY": "https://your-agent-directory.com",
+  "TAP_SIGNING_ALGORITHM": "rsa-pss-sha256",
+  "TAP_SIGNING_KEY": "base64-pkcs8-der-private-key"
+}
+```
+
+Merchants verify your signatures with the public key from your agent directory. The library builds that JWKS with `TapSigner::generate_jwks`.
+
+> [!WARNING]
+> `TAP_SIGNING_KEY` is a private key. Keep it, and any client configuration that contains it, out of version control.
+
+> [!NOTE]
+> Neither Ed25519 nor RSA-PSS is post-quantum secure.
+
 > [!IMPORTANT]
 > Requires Rust 1.96+ (Edition 2024, resolver v3).
 
@@ -113,7 +158,7 @@ Tools that send an ACRO also require the consumer context fields `country_code`,
 
 ### TAP Protocol
 
-- **RFC 9421** HTTP Message Signatures with Ed25519
+- **RFC 9421** HTTP Message Signatures with Ed25519 or RSA-PSS-SHA256
 - **RFC 7516** JWE encryption for payment data (A256GCM + RSA-OAEP-256)
 - **RFC 7638** JWK Thumbprints for key identification
 - **ID Tokens** (JWT) for consumer authentication
@@ -210,6 +255,9 @@ cargo run --example error_handling
 
 # TAP signature generation
 cargo run --example signature_generation
+
+# RSA-PSS-SHA256 signing
+cargo run --example rsa_pss_signing
 
 # JWKS for agent directory
 cargo run --example jwks_generation

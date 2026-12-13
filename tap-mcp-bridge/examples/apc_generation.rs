@@ -83,7 +83,7 @@ mwIDAQAB
     println!("4. Generated APC (Card Payment)");
     println!("   Nonce: {}", apc.nonce);
     println!("   Kid (Key ID): {}", apc.kid);
-    println!("   Algorithm: {}", apc.alg);
+    println!("   Algorithm: {}", apc.alg.as_str());
     println!(
         "   Encrypted Payment Data: {}...",
         &apc.encrypted_payment_data[..40.min(apc.encrypted_payment_data.len())]
@@ -126,7 +126,7 @@ mwIDAQAB
     println!("7. Generated APC (Bank Account)");
     println!("   Nonce: {}", apc.nonce);
     println!("   Kid (Key ID): {}", apc.kid);
-    println!("   Algorithm: {}", apc.alg);
+    println!("   Algorithm: {}", apc.alg.as_str());
     println!(
         "   Encrypted Payment Data: {}...",
         &apc.encrypted_payment_data[..40.min(apc.encrypted_payment_data.len())]
@@ -155,7 +155,7 @@ mwIDAQAB
     println!("9. Generated APC (Digital Wallet)");
     println!("   Nonce: {}", apc.nonce);
     println!("   Kid (Key ID): {}", apc.kid);
-    println!("   Algorithm: {}", apc.alg);
+    println!("   Algorithm: {}", apc.alg.as_str());
     println!(
         "   Encrypted Payment Data: {}...",
         &apc.encrypted_payment_data[..40.min(apc.encrypted_payment_data.len())]

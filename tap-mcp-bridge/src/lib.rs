@@ -9,7 +9,7 @@
 //! This library solves a critical problem: how can AI agents autonomously transact
 //! with merchants while maintaining security and trust? TAP-MCP Bridge provides:
 //!
-//! - **Cryptographic Authentication**: RFC 9421 HTTP Message Signatures with Ed25519
+//! - **Cryptographic Authentication**: RFC 9421 HTTP Message Signatures with Ed25519 or RSA-PSS
 //! - **MCP Integration**: Expose TAP operations as MCP tools for AI agents
 //! - **Security by Default**: HTTPS-only, input validation, timeout protection
 //! - **RFC Compliance**: Implements RFC 9421 (HTTP Signatures) and RFC 7638 (JWK Thumbprints)
@@ -28,7 +28,7 @@
 //! │  ┌──────────────┐      ┌──────────────────┐    │
 //! │  │  MCP Tools   │──────│  TAP Signatures  │    │
 //! │  │  (checkout,  │      │  (RFC 9421 +     │    │
-//! │  │   browse)    │      │   Ed25519)       │    │
+//! │  │   browse)    │      │   Ed25519/RSA)   │    │
 //! │  └──────────────┘      └──────────────────┘    │
 //! └────────┬───────────────────────────────────────┘
 //!          │ HTTPS + TAP Signatures
@@ -160,7 +160,7 @@
 //!
 //! # Module Organization
 //!
-//! - [`tap`]: TAP protocol implementation (RFC 9421 signatures, Ed25519 signing)
+//! - [`tap`]: TAP protocol implementation (RFC 9421 signatures, Ed25519 and RSA-PSS signing)
 //! - [`mcp`]: MCP tools for AI agent integration (checkout, browse)
 //! - [`transport`]: Transport protocol abstraction (HTTP/1.1, HTTP/2, future: HTTP/3, gRPC)
 //! - [`error`]: Error types with recovery guidance
@@ -204,7 +204,7 @@
 //!
 //! **Core Capabilities**:
 //! - ✅ Two MCP tools: `checkout_with_tap`, `browse_merchant`
-//! - ✅ RFC 9421 signature generation with Ed25519
+//! - ✅ RFC 9421 signature generation with Ed25519 or RSA-PSS-SHA256
 //! - ✅ TAP required parameters: `tag`, `nonce`, `expires`, `created`, `keyid`, `alg`
 //! - ✅ Replay attack prevention (unique nonce per request)
 //! - ✅ Signature expiration (8-minute maximum window)
@@ -213,7 +213,7 @@
 //! - ✅ Input validation (URL sanitization, consumer ID format)
 //!
 //! **TAP Components**:
-//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519
+//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519 or RSA-PSS-SHA256
 //! - ✅ Public Key Directory (JWKS at `/.well-known/http-message-signatures-directory`)
 //! - ✅ ID Token (JWT) generation for consumer authentication
 //! - ✅ Agentic Consumer Recognition Object (ACRO)

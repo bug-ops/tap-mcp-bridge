@@ -8,11 +8,11 @@ The Trusted Agent Protocol (TAP) is Visa's specification for enabling AI agents 
 
 ### 1. Agent Identity
 
-TAP uses Ed25519 public key cryptography for agent identity:
+An agent identifies itself with one key pair, either Ed25519 (the default) or RSA for RSA-PSS with SHA-256. The same private key signs HTTP messages, ACRO, APC and ID tokens.
 
 - **Agent ID**: Unique identifier for the agent (e.g., "agent-123")
-- **Signing Key**: Ed25519 private key used to sign requests
-- **Verifying Key**: Ed25519 public key distributed via JWKS
+- **Signing Key**: Ed25519 or RSA (2048 to 8192 bits) private key used to sign requests
+- **Verifying Key**: Matching public key distributed via JWKS
 - **Key ID (kid)**: RFC 7638 JWK Thumbprint of the agent's public key
 
 ### 2. HTTP Message Signatures (RFC 9421)
@@ -51,8 +51,14 @@ For example, with the merchant base URL `https://merchant.example.com:8443/api/v
 - `expires`: Unix timestamp when signature expires (created + 480 seconds max)
 - `nonce`: Unique value per request (UUID v4) for replay protection
 - `keyid`: JWK Thumbprint identifying agent's public key
-- `alg`: Signature algorithm (always "ed25519" for TAP)
+- `alg`: Signature algorithm ("ed25519" or "rsa-pss-sha256")
 - `tag`: Interaction type ("agent-browser-auth" or "agent-payer-auth")
+
+**RSA-PSS salt length**: HTTP message signatures, ACRO and APC use the longest salt the key allows, as Visa's TAP does. RFC 9421 does not register `rsa-pss-sha256`, so configure your verifier for SHA-256 with the maximum salt length. ID tokens use `PS256` with a 32-byte salt (RFC 7518).
+
+Neither Ed25519 nor RSA-PSS is post-quantum secure.
+
+In the library, `TapVerifier` verifies Ed25519 signatures only.
 
 ### 3. Public Key Directory
 
@@ -72,6 +78,18 @@ Agents expose their public keys via JWKS endpoint:
       "kid": "SHA-256-thumbprint"
     }
   ]
+}
+```
+
+An RSA key is published with `n` and `e`, and without `alg`, because it signs with two salt lengths:
+
+```json
+{
+  "kty": "RSA",
+  "n": "base64url-encoded-modulus",
+  "e": "AQAB",
+  "kid": "SHA-256-thumbprint",
+  "use": "verify"
 }
 ```
 
@@ -103,6 +121,8 @@ JWT containing consumer identity and authentication metadata.
   "signature": "EdDSA-signature"
 }
 ```
+
+With an RSA key, `alg` is `PS256`.
 
 **Purpose**: Proves agent has authenticated the consumer
 
@@ -142,7 +162,7 @@ Container for consumer contextual data with agent signature.
 
 **Purpose**: Provides merchant with consumer context for risk assessment
 
-**Signature**: Ed25519 signature over all fields except `signature`
+**Signature**: Signature with the agent's key over all fields except `signature`; `alg` is `ed25519` or `rsa-pss-sha256`
 
 **Implementation**: `src/tap/acro.rs`
 
@@ -161,6 +181,8 @@ Container for encrypted payment credentials with agent signature.
   "signature": "base64url-signature"
 }
 ```
+
+As in ACRO, `alg` is `ed25519` or `rsa-pss-sha256`.
 
 **Payment Data Encryption (JWE)**:
 
@@ -216,7 +238,7 @@ flowchart TB
     Start([Start: HTTP Request]) --> BuildBase
     BuildBase[Build Signature Base String<br/>@method, @authority, @path, @query, content-digest] --> AddParams
     AddParams[Add Signature Parameters<br/>created, expires, keyid, alg, nonce, tag] --> Sign
-    Sign[Sign with Ed25519<br/>using agent's private key] --> Encode
+    Sign[Sign with Ed25519 or RSA-PSS<br/>using agent's private key] --> Encode
     Encode[Encode signature<br/>base64] --> AddHeaders
     AddHeaders[Add Headers to Request<br/>Signature-Input, Signature, Signature-Agent] --> Send
     Send([Send Signed Request])
@@ -235,7 +257,7 @@ let sig_base = format!(
     method, target.authority(), target.path(), target.query(), content_digest, params
 );
 
-// 2. Sign with Ed25519
+// 2. Sign with the agent's key (Ed25519 or RSA-PSS-SHA256)
 let signature_bytes = signing_key.sign(sig_base.as_bytes());
 
 // 3. Encode signature (standard base64)
@@ -254,6 +276,7 @@ In the library API, `RequestTarget::try_from(&url)` produces these URL component
 
 ```rust
 // 1. Create canonical JSON representation
+//    (for RSA: {"e":"...","kty":"RSA","n":"..."})
 let jwk_json = format!(
     r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
     base64url::encode(public_key_bytes)
@@ -340,6 +363,7 @@ graph LR
 |-------------|--------|----------------|
 | RFC 9421 HTTP Signatures | ✅ | `src/tap/signer.rs` |
 | Ed25519 Signing | ✅ | Uses `ed25519-dalek` |
+| RSA-PSS-SHA256 Signing | ✅ | Uses `aws-lc-rs` |
 | JWK Thumbprint (RFC 7638) | ✅ | `src/tap/jwk.rs` |
 | Content-Digest (RFC 9530) | ✅ | SHA-256 hashing |
 | Signature Components | ✅ | `@method`, `@authority`, `@path`, `@query`, `content-digest` |
@@ -350,10 +374,10 @@ graph LR
 | Public Key Directory | ✅ | JWKS format |
 | ID Token (JWT) | ✅ | `src/tap/jwt.rs` |
 | ACRO Structure | ✅ | `src/tap/acro.rs` |
-| ACRO Signature | ✅ | Ed25519 over all fields |
+| ACRO Signature | ✅ | Agent key over all fields |
 | ACRO Contextual Data | ✅ | Country, zip, IP, device |
 | APC Structure | ✅ | `src/tap/apc.rs` |
-| APC Signature | ✅ | Ed25519 over all fields |
+| APC Signature | ✅ | Agent key over all fields |
 | APC Payment Encryption | ✅ | JWE with A256GCM + RSA-OAEP-256 |
 | Nonce Correlation | ✅ | Same nonce across all components |
 

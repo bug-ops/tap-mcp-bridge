@@ -8,10 +8,14 @@
 //! The server is configured via environment variables:
 //! - `TAP_AGENT_ID`: Agent identifier (required, alphanumeric + `-_`, max 64 chars)
 //! - `TAP_AGENT_DIRECTORY`: Agent directory URL (required, must be HTTPS)
-//! - `TAP_SIGNING_KEY`: Ed25519 private key in hex format (required, 64 hex chars). Must have
-//!   actual entropy — placeholder seeds whose 32 decoded bytes are all identical (e.g. all `0x00`,
-//!   all `0xff`) are rejected since they yield a publicly-known keypair. Generate with `openssl
-//!   rand -hex 32`.
+//! - `TAP_SIGNING_ALGORITHM`: `ed25519` (default) or `rsa-pss-sha256`
+//! - `TAP_SIGNING_KEY`: private key (required), encoded as the algorithm requires:
+//!   - `ed25519`: 64 hex chars. Must have actual entropy — placeholder seeds whose 32 decoded bytes
+//!     are all identical (e.g. all `0x00`, all `0xff`) are rejected since they yield a
+//!     publicly-known keypair. Generate with `openssl rand -hex 32`.
+//!   - `rsa-pss-sha256`: standard base64, on one line, of an unencrypted PKCS#8 DER RSA private key
+//!     of 2048 to 8192 bits. Generate with `openssl genpkey -algorithm RSA -pkeyopt
+//!     rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER | openssl base64 -A`.
 //! - `RUST_LOG`: Log level (optional, default: "info")
 //!
 //! # Example
@@ -33,9 +37,10 @@
 
 mod observability;
 
-use std::{env, sync::Arc, time::Instant};
+use std::{env, ffi::OsString, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use observability::{HealthCheck, HealthReport, LogFormat};
 use rmcp::{
@@ -65,23 +70,20 @@ use tap_mcp_bridge::{
         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
         products::{GetProductParams, GetProductsParams, get_product, get_products},
     },
-    tap::TapSigner,
+    tap::{AgentSigningKey, SignatureAlgorithm, TapSigner},
 };
 use tracing::{error, info, instrument};
+use zeroize::Zeroizing;
 
 /// Configuration for TAP-MCP server loaded from environment variables.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Config {
     /// Agent identifier (alphanumeric + `-_`, max 64 chars)
     agent_id: String,
     /// Agent directory URL (must be HTTPS)
     agent_directory: String,
-    /// Ed25519 signing key in hex format (64 hex chars = 32 bytes).
-    ///
-    /// Must have real entropy — placeholder seeds whose decoded bytes are all
-    /// identical (all-zero, all-ones, etc.) yield a publicly-known keypair and
-    /// are rejected by `validate_signing_key`. Generate with `openssl rand -hex 32`.
-    signing_key_hex: String,
+    /// Private key from `TAP_SIGNING_KEY`, loaded for `TAP_SIGNING_ALGORITHM`
+    signing_key: AgentSigningKey,
 }
 
 impl Config {
@@ -105,15 +107,56 @@ impl Config {
         // Validate agent_directory is HTTPS
         Self::validate_agent_directory(&agent_directory)?;
 
-        let signing_key_hex = env::var("TAP_SIGNING_KEY").context(
-            "TAP_SIGNING_KEY environment variable is required. Example: export \
-             TAP_SIGNING_KEY='0123456789abcdef...' (64 hex chars)",
-        )?;
+        let algorithm = Self::parse_signing_algorithm(env::var_os("TAP_SIGNING_ALGORITHM"))?;
 
-        // Validate signing key format
-        Self::validate_signing_key(&signing_key_hex)?;
+        // Not `env::var`: its error quotes the whole value.
+        let signing_key = env::var_os("TAP_SIGNING_KEY")
+            .context(
+                "TAP_SIGNING_KEY environment variable is required: 64 hex chars for ed25519, or \
+                 base64 PKCS#8 DER for rsa-pss-sha256",
+            )?
+            .into_string()
+            .ok()
+            .context("TAP_SIGNING_KEY must be valid UTF-8")?;
+        let signing_key = Self::load_signing_key(algorithm, &signing_key)?;
 
-        Ok(Self { agent_id, agent_directory, signing_key_hex })
+        Ok(Self { agent_id, agent_directory, signing_key })
+    }
+
+    /// Parses `TAP_SIGNING_ALGORITHM`, Ed25519 when unset.
+    ///
+    /// The rejected value is not echoed, in case the key was put in this variable.
+    fn parse_signing_algorithm(value: Option<OsString>) -> Result<SignatureAlgorithm> {
+        let Some(value) = value else {
+            return Ok(SignatureAlgorithm::Ed25519);
+        };
+        value
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .context("TAP_SIGNING_ALGORITHM must be 'ed25519' or 'rsa-pss-sha256'")
+    }
+
+    /// Loads the private key in the encoding of `algorithm`. Errors never contain the value.
+    fn load_signing_key(algorithm: SignatureAlgorithm, value: &str) -> Result<AgentSigningKey> {
+        match algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                Self::validate_signing_key(value)?;
+                let bytes = hex::decode(value).ok().map(Zeroizing::new);
+                let seed = bytes
+                    .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+                    .map(Zeroizing::new)
+                    .context("TAP_SIGNING_KEY must decode to exactly 32 bytes")?;
+                Ok(SigningKey::from_bytes(&seed).into())
+            }
+            SignatureAlgorithm::RsaPssSha256 => {
+                const EXPECTED: &str = "TAP_SIGNING_KEY must be standard base64, on one line, of \
+                                        an unencrypted PKCS#8 DER RSA private key of 2048 to 8192 \
+                                        bits";
+                // The decoder's error would quote a character of the key.
+                let der = Zeroizing::new(STANDARD.decode(value).ok().context(EXPECTED)?);
+                AgentSigningKey::rsa_pss_from_pkcs8_der(&der).context(EXPECTED)
+            }
+        }
     }
 
     /// Validates agent ID format (alphanumeric + `-_`, 1-64 chars).
@@ -237,9 +280,9 @@ impl Config {
             bail!("TAP_SIGNING_KEY must contain only hexadecimal characters (0-9, a-f, A-F)");
         }
 
-        let bytes = hex::decode(key_hex).context(
+        let bytes = Zeroizing::new(hex::decode(key_hex).context(
             "TAP_SIGNING_KEY failed to hex-decode after passing length and alphabet checks",
-        )?;
+        )?);
 
         if let Some((&first, rest)) = bytes.split_first()
             && rest.iter().all(|&b| b == first)
@@ -253,32 +296,6 @@ impl Config {
 
         Ok(())
     }
-}
-
-/// Creates TAP signer from configuration.
-///
-/// Parses the hex-encoded signing key and creates a `TapSigner` instance.
-///
-/// # Errors
-///
-/// Returns error if signing key parsing fails.
-fn create_signer(config: &Config) -> Result<TapSigner> {
-    // Parse hex key to bytes
-    let key_bytes = hex::decode(&config.signing_key_hex).context(
-        "Failed to decode TAP_SIGNING_KEY as hexadecimal. Ensure it contains only 0-9, a-f \
-         characters",
-    )?;
-
-    // Convert to fixed-size array
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("TAP_SIGNING_KEY must decode to exactly 32 bytes"))?;
-
-    // Create signing key
-    let signing_key = SigningKey::from_bytes(&key_array);
-
-    // Create TAP signer
-    Ok(TapSigner::new(signing_key, &config.agent_id, &config.agent_directory))
 }
 
 /// Consumer context accepted by the tools that send an ACRO (mirrors
@@ -964,10 +981,11 @@ impl TapMcpServer {
         let mut checks = Vec::new();
 
         // Check 1: Signing key loaded
-        checks.push(HealthCheck::pass_with_message(
-            "signing_key",
-            "Ed25519 signing key loaded successfully",
-        ));
+        let key_loaded = match self.signer.algorithm() {
+            SignatureAlgorithm::Ed25519 => "Ed25519 signing key loaded successfully",
+            SignatureAlgorithm::RsaPssSha256 => "RSA-PSS signing key loaded successfully",
+        };
+        checks.push(HealthCheck::pass_with_message("signing_key", key_loaded));
 
         // Check 2: JWKS generation
         match self.signer.generate_jwks().to_json() {
@@ -1062,10 +1080,9 @@ async fn main() -> Result<()> {
     info!(agent_directory = %config.agent_directory, "Agent Directory");
     info!("Signing key: [REDACTED]");
 
-    // Create TAP signer
-    let signer = create_signer(&config).context("Failed to create TAP signer")?;
+    let signer = TapSigner::from_key(config.signing_key, &config.agent_id, &config.agent_directory);
 
-    info!("TAP signer created successfully");
+    info!(algorithm = signer.algorithm().as_str(), "TAP signer created successfully");
 
     // Create server with tools
     let server = TapMcpServer::new(signer, &config.agent_id);
@@ -1220,28 +1237,39 @@ mod tests {
         assert!(msg.contains("0xab"), "expected byte value in diagnostic, got: {msg}");
     }
 
-    #[test]
-    fn test_create_signer_with_valid_key() {
-        let config = Config {
-            agent_id: "test-agent".to_owned(),
-            agent_directory: "https://agent.example.com".to_owned(),
-            signing_key_hex: "abcdef0123456789".repeat(4),
-        };
-
-        let result = create_signer(&config);
-        assert!(result.is_ok());
+    /// A fresh seed in the hex form of `TAP_SIGNING_KEY`.
+    fn random_hex_seed() -> String {
+        format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
     }
 
     #[test]
-    fn test_create_signer_with_invalid_key() {
-        let config = Config {
-            agent_id: "test-agent".to_owned(),
-            agent_directory: "https://agent.example.com".to_owned(),
-            signing_key_hex: "not-hex".to_owned(),
-        };
+    fn test_load_signing_key_with_valid_seed() {
+        let key =
+            Config::load_signing_key(SignatureAlgorithm::Ed25519, &random_hex_seed()).unwrap();
+        assert_eq!(key.algorithm(), SignatureAlgorithm::Ed25519);
+    }
 
-        let result = create_signer(&config);
-        assert!(result.is_err());
+    #[test]
+    fn test_load_signing_key_rejects_wrong_encodings() {
+        let hex_seed = random_hex_seed();
+        assert!(Config::load_signing_key(SignatureAlgorithm::Ed25519, "not-hex").is_err());
+        for value in ["", "not base64!", &hex_seed] {
+            let err =
+                Config::load_signing_key(SignatureAlgorithm::RsaPssSha256, value).unwrap_err();
+            assert!(format!("{err:#}").contains("PKCS#8"), "{err:#}");
+        }
+    }
+
+    #[test]
+    fn test_parse_signing_algorithm() {
+        let parse = |value: &str| Config::parse_signing_algorithm(Some(value.into()));
+        assert_eq!(Config::parse_signing_algorithm(None).unwrap(), SignatureAlgorithm::Ed25519);
+        assert_eq!(parse("ed25519").unwrap(), SignatureAlgorithm::Ed25519);
+        assert_eq!(parse("rsa-pss-sha256").unwrap(), SignatureAlgorithm::RsaPssSha256);
+        for value in ["", "rsa", "RS256", "PS256", "RSA-PSS-SHA256"] {
+            let err = parse(value).unwrap_err().to_string();
+            assert!(err.contains("'ed25519' or 'rsa-pss-sha256'"), "{err}");
+        }
     }
 
     #[test]
