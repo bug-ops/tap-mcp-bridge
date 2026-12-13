@@ -21,7 +21,7 @@ pub struct Product {
     /// Product price.
     pub price: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Product image URLs.
     pub images: Vec<String>,
     /// Product variants (size, color, etc.).
@@ -87,7 +87,7 @@ pub struct CartState {
     /// Total amount (subtotal + tax + shipping).
     pub total: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
 }
 
 /// Order status.
@@ -163,7 +163,7 @@ pub struct Order {
     /// Total amount.
     pub total: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Shipping address.
     pub shipping_address: Address,
     /// Billing address.
@@ -197,7 +197,7 @@ pub struct PaymentResult {
     /// Payment amount.
     pub amount: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Status message (optional).
     pub message: Option<String>,
 }
@@ -270,7 +270,7 @@ mod tests {
             name: "Test Product".to_owned(),
             description: "A test product".to_owned(),
             price: Decimal::new(1999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec!["https://example.com/image.jpg".to_owned()],
             variants: vec![],
             inventory: Some(100),
@@ -287,7 +287,7 @@ mod tests {
             name: "Widget".to_owned(),
             description: "A useful widget".to_owned(),
             price: Decimal::new(2999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![],
             inventory: None,
@@ -316,7 +316,7 @@ mod tests {
             name: "T-Shirt".to_owned(),
             description: "Cotton t-shirt".to_owned(),
             price: Decimal::new(2499, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![variant],
             inventory: Some(100),
@@ -381,7 +381,7 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: Some(Decimal::new(500, 2)),
             total: Decimal::new(5900, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert_eq!(cart.cart_id, "cart-456");
@@ -405,11 +405,11 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: None,
             total: Decimal::new(5400, 2),
-            currency: "EUR".to_owned(),
+            currency: "EUR".parse().unwrap(),
         };
 
         assert_eq!(cart.items.len(), 1);
-        assert_eq!(cart.currency, "EUR");
+        assert_eq!(cart.currency.as_str(), "EUR");
         assert!(cart.shipping.is_none());
     }
 
@@ -422,7 +422,7 @@ mod tests {
             tax: Decimal::ZERO,
             shipping: None,
             total: Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert!(cart.items.is_empty());
@@ -563,7 +563,7 @@ mod tests {
             tax: Decimal::new(850, 2),
             shipping: Decimal::new(500, 2),
             total: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             shipping_address: address.clone(),
             billing_address: address,
             created_at: Utc::now(),
@@ -602,7 +602,7 @@ mod tests {
             status: PaymentStatus::Approved,
             order_id: "order-456".to_owned(),
             amount: Decimal::new(9999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             message: Some("Payment successful".to_owned()),
         };
 
@@ -618,7 +618,7 @@ mod tests {
             status: PaymentStatus::Declined,
             order_id: "order-789".to_owned(),
             amount: Decimal::new(5000, 2),
-            currency: "EUR".to_owned(),
+            currency: "EUR".parse().unwrap(),
             message: Some("Insufficient funds".to_owned()),
         };
 
@@ -633,7 +633,7 @@ mod tests {
             status: PaymentStatus::Pending,
             order_id: "order-test".to_owned(),
             amount: Decimal::new(12345, 2),
-            currency: "GBP".to_owned(),
+            currency: "GBP".parse().unwrap(),
             message: None,
         };
 
@@ -653,7 +653,7 @@ mod tests {
             tax: Decimal::ZERO,
             shipping: Some(Decimal::ZERO),
             total: Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert_eq!(cart.total, Decimal::ZERO);
@@ -701,10 +701,10 @@ mod tests {
                 tax: Decimal::ZERO,
                 shipping: None,
                 total: Decimal::new(1000, 2),
-                currency: currency.to_owned(),
+                currency: currency.parse().unwrap(),
             };
 
-            assert_eq!(cart.currency, currency);
+            assert_eq!(cart.currency.as_str(), currency);
         }
     }
 

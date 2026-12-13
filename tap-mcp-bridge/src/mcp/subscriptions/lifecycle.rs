@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::models::{BillingCycle, PlanId, SubscriptionId};
-use crate::mcp::models::Address;
+use crate::mcp::models::{Address, CurrencyCode};
 
 // ============================================================================
 // State Marker Types (Zero-Sized)
@@ -89,7 +89,7 @@ pub struct SubscriptionData {
     /// Billing cycle.
     pub billing_cycle: BillingCycle,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Current period amount.
     pub current_period_amount: Decimal,
     /// Payment method reference (encrypted in APC).
@@ -517,7 +517,7 @@ mod tests {
             current_period_end: now + chrono::Duration::days(30),
             billing_address: None,
             billing_cycle: BillingCycle::Monthly { anchor_day: 1 },
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             current_period_amount: Decimal::new(999, 2),
             payment_method_id: None,
             metadata: serde_json::Value::Null,

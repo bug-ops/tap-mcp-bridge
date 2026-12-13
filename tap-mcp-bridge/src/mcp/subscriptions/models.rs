@@ -7,7 +7,10 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    mcp::models::CurrencyCode,
+};
 
 /// Maximum allowed usage quantity to prevent overflow and abuse.
 /// Set to 1 trillion units (10^12).
@@ -109,7 +112,7 @@ pub struct SubscriptionPlan {
     /// Whether plan is currently available for new subscriptions.
     pub active: bool,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Metadata for merchant-specific extensions.
     #[serde(default)]
     pub metadata: serde_json::Value,
@@ -279,7 +282,7 @@ pub struct UsageSummary {
     /// Estimated charges for current usage.
     pub estimated_charges: Decimal,
     /// Currency code.
-    pub currency: String,
+    pub currency: CurrencyCode,
 }
 
 /// Usage for a single metric.

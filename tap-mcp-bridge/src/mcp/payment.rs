@@ -11,16 +11,12 @@ use tracing::{info, instrument};
 use crate::{
     error::{BridgeError, Result},
     mcp::{
-        http::{
-            HttpMethod, build_url_with_query, create_http_client,
-            execute_tap_request_with_custom_nonce,
-        },
+        http::{HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request},
         models::PaymentResult,
     },
     security::{KeyedRateLimiter, RateLimitConfig},
     tap::{
         InteractionType, TapSigner,
-        acro::ContextualData,
         apc::{BankAccountData, CardData, DigitalWalletData, PaymentMethod, RsaPublicKey},
     },
 };
@@ -38,18 +34,6 @@ pub struct ProcessPaymentParams {
     pub payment_method: PaymentMethodParams,
     /// Merchant RSA public key (PEM format) for APC encryption.
     pub merchant_public_key_pem: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
 }
 
 /// Payment method parameters.
@@ -147,7 +131,7 @@ struct ProcessPaymentRequest {
 ///
 /// This function:
 /// 1. Encrypts payment credentials in APC using merchant's public key
-/// 2. Generates TAP signature with ACRO
+/// 2. Signs the request with the APC nonce; no ACRO is sent with a payment
 /// 3. Sends encrypted payment to merchant
 /// 4. Returns payment result
 ///
@@ -204,11 +188,6 @@ struct ProcessPaymentRequest {
 ///     order_id: "order-789".into(),
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
 /// };
 ///
 /// let result = process_payment(&signer, params).await?;
@@ -222,16 +201,6 @@ pub async fn process_payment(
     params: ProcessPaymentParams,
 ) -> Result<PaymentResult> {
     info!("processing payment");
-
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
 
     // Load merchant's RSA public key
     let merchant_public_key = RsaPublicKey::from_pem(params.merchant_public_key_pem.as_bytes())?;
@@ -254,19 +223,15 @@ pub async fn process_payment(
 
     let path = build_url_with_query("/checkout", &[("consumer_id", &params.consumer_id)])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_custom_nonce(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        &request_body,
-        &nonce,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::prepared(nonce, &request_body)?,
+        auth: None,
+    })
     .await?;
 
     let payment_result: PaymentResult = serde_json::from_slice(&response)
@@ -341,11 +306,6 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 ///     order_id: "order-789".into(),
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
 /// };
 ///
 /// // Rate-limited payment processing
@@ -495,11 +455,6 @@ mod tests {
                 cardholder_name: "John Doe".to_owned(),
             },
             merchant_public_key_pem: "test-key".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
         };
 
         assert_eq!(params.order_id, "order-456");
@@ -637,11 +592,6 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             },
             merchant_public_key_pem: "test-key-pem".to_owned(),
-            country_code: "CA".to_owned(),
-            zip: "M5H2N2".to_owned(),
-            ip_address: "10.0.0.1".to_owned(),
-            user_agent: "Chrome/120.0".to_owned(),
-            platform: "Windows".to_owned(),
         };
 
         assert!(matches!(params.payment_method, PaymentMethodParams::BankAccount { .. }));
@@ -659,11 +609,6 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             },
             merchant_public_key_pem: "pem-key".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.0.100".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
         };
 
         assert!(matches!(params.payment_method, PaymentMethodParams::DigitalWallet { .. }));

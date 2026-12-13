@@ -203,7 +203,7 @@ mod tests {
             name: "Test Product".to_owned(),
             description: "A test product".to_owned(),
             price: Decimal::new(1999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![],
             inventory: Some(100),
@@ -219,7 +219,7 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: None,
             total: Decimal::new(5400, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
         let result = merchant.to_standard_cart(cart.clone()).unwrap();
         assert_eq!(result.cart_id, cart.cart_id);
@@ -242,7 +242,7 @@ mod tests {
             tax: Decimal::new(850, 2),
             shipping: Decimal::new(500, 2),
             total: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             shipping_address: address.clone(),
             billing_address: address,
             created_at: Utc::now(),
@@ -256,7 +256,7 @@ mod tests {
             status: models::PaymentStatus::Approved,
             order_id: "order-789".to_owned(),
             amount: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             message: Some("Payment successful".to_owned()),
         };
         let result = merchant.to_standard_payment(payment.clone()).unwrap();
@@ -413,7 +413,7 @@ mod tests {
             tax: rust_decimal::Decimal::ZERO,
             shipping: None,
             total: rust_decimal::Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
         let result = merchant.to_standard_cart(cart.clone()).unwrap();
         assert!(result.items.is_empty());

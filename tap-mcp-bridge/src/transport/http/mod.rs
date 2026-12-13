@@ -3,6 +3,8 @@
 //! This module provides HTTP/1.1 and HTTP/2 transport using reqwest.
 //! All requests are TAP-signed per RFC 9421.
 
+pub(crate) mod body;
+
 use std::{sync::LazyLock, time::Duration};
 
 use reqwest::Client;
@@ -13,7 +15,7 @@ use super::config::{HttpConfig, HttpVersion};
 use crate::{
     error::{BridgeError, Result},
     tap::TapSigner,
-    transport::{RequestContext, Transport, TransportResponse, sealed},
+    transport::{HttpMethod, RequestContext, Transport, TransportResponse, sealed},
 };
 
 /// Default HTTP client with connection pooling enabled.
@@ -203,7 +205,7 @@ impl HttpTransport {
         &self,
         signer: &TapSigner,
         ctx: RequestContext<'_>,
-        method: &str,
+        method: HttpMethod,
         body: Option<&[u8]>,
     ) -> Result<TransportResponse> {
         let url = Url::parse(ctx.base_url)
@@ -225,22 +227,17 @@ impl HttpTransport {
         })?;
 
         let body_bytes = body.unwrap_or(&[]);
-        let signature =
-            signer.sign_request(method, authority, path, body_bytes, ctx.interaction_type)?;
+        let signature = signer.sign_request(
+            method.as_str(),
+            authority,
+            path,
+            body_bytes,
+            ctx.interaction_type,
+        )?;
 
         let full_url = format!("{}{path}", ctx.base_url.trim_end_matches('/'));
 
-        let mut request = match method {
-            "GET" => self.client.get(&full_url),
-            "POST" => self.client.post(&full_url),
-            "PUT" => self.client.put(&full_url),
-            "DELETE" => self.client.delete(&full_url),
-            _ => {
-                return Err(BridgeError::InvalidInput(format!(
-                    "unsupported HTTP method: {method}"
-                )));
-            }
-        };
+        let mut request = self.client.request(method.into(), &full_url);
 
         let content_digest = TapSigner::compute_content_digest(body_bytes);
 
@@ -272,11 +269,7 @@ impl HttpTransport {
             .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
             .collect();
 
-        if !response.status().is_success() {
-            return Err(BridgeError::MerchantError(format!("merchant returned status {status}")));
-        }
-
-        let response_body = response.bytes().await.map_err(BridgeError::HttpError)?.to_vec();
+        let response_body = body::read_response(response).await?;
 
         Ok(TransportResponse { status, body: response_body, headers })
     }
@@ -288,7 +281,7 @@ impl Transport for HttpTransport {
         signer: &'a TapSigner,
         ctx: RequestContext<'a>,
     ) -> Result<TransportResponse> {
-        self.execute_request(signer, ctx, "GET", None).await
+        self.execute_request(signer, ctx, HttpMethod::Get, None).await
     }
 
     async fn post<'a>(
@@ -297,7 +290,7 @@ impl Transport for HttpTransport {
         ctx: RequestContext<'a>,
         body: &'a [u8],
     ) -> Result<TransportResponse> {
-        self.execute_request(signer, ctx, "POST", Some(body)).await
+        self.execute_request(signer, ctx, HttpMethod::Post, Some(body)).await
     }
 
     async fn put<'a>(
@@ -306,7 +299,7 @@ impl Transport for HttpTransport {
         ctx: RequestContext<'a>,
         body: &'a [u8],
     ) -> Result<TransportResponse> {
-        self.execute_request(signer, ctx, "PUT", Some(body)).await
+        self.execute_request(signer, ctx, HttpMethod::Put, Some(body)).await
     }
 
     async fn delete<'a>(
@@ -314,7 +307,7 @@ impl Transport for HttpTransport {
         signer: &'a TapSigner,
         ctx: RequestContext<'a>,
     ) -> Result<TransportResponse> {
-        self.execute_request(signer, ctx, "DELETE", None).await
+        self.execute_request(signer, ctx, HttpMethod::Delete, None).await
     }
 
     fn protocol_name(&self) -> &'static str {

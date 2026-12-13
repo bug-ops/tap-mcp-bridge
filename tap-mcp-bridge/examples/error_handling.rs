@@ -25,7 +25,7 @@ use std::env;
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::{
     error::BridgeError,
-    mcp::{CheckoutParams, checkout_with_tap},
+    mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
     tap::TapSigner,
 };
 
@@ -69,11 +69,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "http://merchant.example.com".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -91,11 +93,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://localhost:8080/checkout".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -113,11 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://merchant.example.com/checkout".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -147,11 +153,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://merchant.example.com/api/checkout".to_owned(),
         consumer_id: "user-789".to_owned(),
         intent: "browsing".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     })
     .await;
 

@@ -404,10 +404,6 @@ pub enum AuthConfig {
 ///
 /// The value is marked sensitive, so it never shows up in `Debug` output.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the MCP executor, issue 232")
-)]
 pub(crate) struct AuthHeader {
     /// Header name.
     pub(crate) name: HeaderName,
@@ -421,6 +417,7 @@ impl AuthConfig {
     /// Checks that:
     /// - Environment variable names are alphanumeric with underscores only
     /// - Header names do not contain injection characters
+    /// - API key headers do not replace a TAP or message framing header
     ///
     /// # Errors
     ///
@@ -430,6 +427,7 @@ impl AuthConfig {
             Self::ApiKey { header, env_var } => {
                 validate_env_var_name(env_var)?;
                 validate_header_name(header)?;
+                reject_reserved_header(header)?;
             }
             Self::Bearer { env_var } => {
                 validate_env_var_name(env_var)?;
@@ -439,10 +437,6 @@ impl AuthConfig {
     }
 
     /// Reads the credential from the process environment.
-    #[expect(
-        dead_code,
-        reason = "attached to requests by the MCP executor, issue 232"
-    )]
     pub(crate) fn resolve(&self) -> Result<AuthHeader> {
         self.resolve_with(|name| std::env::var(name).ok())
     }
@@ -524,6 +518,26 @@ fn validate_header_name(name: &str) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// Headers owned by TAP signing and HTTP framing.
+const RESERVED_HEADERS: [&str; 8] = [
+    "signature",
+    "signature-input",
+    "signature-agent",
+    "content-digest",
+    "content-type",
+    "content-length",
+    "host",
+    "transfer-encoding",
+];
+
+/// Rejects a credential header that would collide with one the bridge sets.
+fn reject_reserved_header(name: &str) -> Result<()> {
+    if RESERVED_HEADERS.iter().any(|reserved| name.eq_ignore_ascii_case(reserved)) {
+        return Err(BridgeError::MerchantConfigError(format!("header name is reserved: {name}")));
+    }
     Ok(())
 }
 

@@ -534,7 +534,7 @@ mod tests {
                 billing_cycle: crate::mcp::subscriptions::models::BillingCycle::Monthly {
                     anchor_day: 1,
                 },
-                currency: "USD".to_owned(),
+                currency: "USD".parse().unwrap(),
                 current_period_amount: rust_decimal::Decimal::new(999, 2),
                 payment_method_id: None,
                 metadata: serde_json::Value::Null,

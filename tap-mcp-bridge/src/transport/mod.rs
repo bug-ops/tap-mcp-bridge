@@ -60,6 +60,43 @@ mod sealed;
 pub use config::{HttpConfig, HttpVersion, TransportConfig};
 pub use http::HttpTransport;
 
+/// HTTP methods supported by TAP requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    /// HTTP GET method.
+    Get,
+    /// HTTP POST method.
+    Post,
+    /// HTTP PUT method.
+    Put,
+    /// HTTP DELETE method.
+    Delete,
+}
+
+impl HttpMethod {
+    /// Returns the method as a string slice.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+impl From<HttpMethod> for reqwest::Method {
+    fn from(method: HttpMethod) -> Self {
+        match method {
+            HttpMethod::Get => Self::GET,
+            HttpMethod::Post => Self::POST,
+            HttpMethod::Put => Self::PUT,
+            HttpMethod::Delete => Self::DELETE,
+        }
+    }
+}
+
 /// Request context for transport operations.
 ///
 /// Contains all parameters needed to execute a TAP-signed request.
@@ -203,6 +240,13 @@ pub trait Transport: sealed::private::Sealed + Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_http_method_matches_wire_name() {
+        for method in [HttpMethod::Get, HttpMethod::Post, HttpMethod::Put, HttpMethod::Delete] {
+            assert_eq!(reqwest::Method::from(method).as_str(), method.as_str());
+        }
+    }
 
     #[test]
     fn test_request_context_creation() {

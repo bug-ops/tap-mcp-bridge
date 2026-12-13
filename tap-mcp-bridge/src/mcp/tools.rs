@@ -1,67 +1,16 @@
 //! MCP tools for TAP operations.
 
-use std::{sync::LazyLock, time::Duration};
-
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
 use crate::{
     error::{BridgeError, Result},
+    mcp::{
+        context::ConsumerContext,
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request},
+    },
     tap::{InteractionType, TapSigner},
 };
-
-/// Timeout for HTTP requests to merchants in seconds.
-///
-/// This timeout applies to the entire request-response cycle, including
-/// connection establishment, TLS handshake, request transmission, and
-/// response reception.
-///
-/// The 30-second timeout balances responsiveness with merchant processing time:
-/// - Long enough for merchants to process TAP signatures and authorize payments
-/// - Short enough to provide timely feedback to AI agents
-///
-/// This can be adjusted for testing with slower networks or merchants.
-const REQUEST_TIMEOUT_SECS: u64 = 30;
-
-/// Shared transport-agnostic builder for the TAP HTTP client.
-///
-/// Returns a [`reqwest::ClientBuilder`] configured with the timeout, pool, and
-/// — crucially — redirect policy used by every TAP request issued from this
-/// module. The HTTP-version selection (e.g. `http2_prior_knowledge`) is added
-/// by the caller so the regression test can exercise the same builder over
-/// HTTP/1.1.
-///
-/// Redirect-following is disabled because `reqwest`'s default `Policy::limited(10)`
-/// would forward TAP-specific headers (`Signature`, `Signature-Input`,
-/// `Signature-Agent`, `Content-Digest`) and 307/308 request bodies to the
-/// redirect target. RFC 9421 §1 binds a signature to a specific request — a
-/// redirect is a different request and the agent has not authorized it. A
-/// merchant returning 30x therefore surfaces as a [`BridgeError::MerchantError`]
-/// rather than being followed silently.
-fn tap_http_client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .pool_max_idle_per_host(100)
-        .redirect(reqwest::redirect::Policy::none())
-}
-
-/// Shared HTTP client for all TAP requests.
-///
-/// This static client is initialized once and reused across all requests,
-/// providing connection pooling and reducing per-request overhead.
-///
-/// The client is configured with:
-/// - 30-second timeout for all requests (see [`REQUEST_TIMEOUT_SECS`])
-/// - Connection pooling (100 connections per host)
-/// - HTTP/2 support with connection reuse
-/// - Redirects: disabled (see [`tap_http_client_builder`])
-static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
-    tap_http_client_builder()
-        .http2_prior_knowledge()
-        .build()
-        .expect("failed to create HTTP client")
-});
 
 /// Parameters for checkout operation.
 #[derive(Debug, Deserialize)]
@@ -72,18 +21,9 @@ pub struct CheckoutParams {
     pub consumer_id: String,
     /// Purchase intent.
     pub intent: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Result of checkout operation.
@@ -102,18 +42,9 @@ pub struct BrowseParams {
     pub merchant_url: String,
     /// Consumer identifier.
     pub consumer_id: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Result of browse merchant operation.
@@ -138,6 +69,7 @@ pub struct BrowseResult {
 /// ```no_run
 /// # use tap_mcp_bridge::mcp::checkout_with_tap;
 /// # use tap_mcp_bridge::mcp::CheckoutParams;
+/// # use tap_mcp_bridge::mcp::context::ConsumerContext;
 /// # use tap_mcp_bridge::tap::TapSigner;
 /// # use ed25519_dalek::SigningKey;
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
@@ -148,11 +80,13 @@ pub struct BrowseResult {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
 ///     intent: "payment".into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
+///     context: ConsumerContext {
+///         country_code: "US".into(),
+///         zip: "94025".into(),
+///         ip_address: "192.168.1.100".into(),
+///         user_agent: "Mozilla/5.0".into(),
+///         platform: "macOS".into(),
+///     },
 /// };
 ///
 /// let result = checkout_with_tap(&signer, params).await?;
@@ -171,26 +105,15 @@ pub async fn checkout_with_tap(
         ("intent", &params.intent),
     ])?;
 
-    // Create contextual data from params
-    let contextual_data = crate::tap::acro::ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
-    execute_tap_request_with_acro(
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        "POST",
-        path,
-        InteractionType::Checkout,
-        contextual_data,
-    )
+    execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     info!(status = "completed", "TAP checkout completed");
@@ -214,6 +137,7 @@ pub async fn checkout_with_tap(
 /// ```no_run
 /// # use tap_mcp_bridge::mcp::browse_merchant;
 /// # use tap_mcp_bridge::mcp::BrowseParams;
+/// # use tap_mcp_bridge::mcp::context::ConsumerContext;
 /// # use tap_mcp_bridge::tap::TapSigner;
 /// # use ed25519_dalek::SigningKey;
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
@@ -223,11 +147,13 @@ pub async fn checkout_with_tap(
 /// let params = BrowseParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
+///     context: ConsumerContext {
+///         country_code: "US".into(),
+///         zip: "94025".into(),
+///         ip_address: "192.168.1.100".into(),
+///         user_agent: "Mozilla/5.0".into(),
+///         platform: "macOS".into(),
+///     },
 /// };
 ///
 /// let result = browse_merchant(&signer, params).await?;
@@ -241,26 +167,15 @@ pub async fn browse_merchant(signer: &TapSigner, params: BrowseParams) -> Result
     let path =
         super::http::build_url_with_query("/catalog", &[("consumer_id", &params.consumer_id)])?;
 
-    // Create contextual data from params
-    let contextual_data = crate::tap::acro::ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
-    execute_tap_request_with_acro(
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        "GET",
-        path,
-        InteractionType::Browse,
-        contextual_data,
-    )
+    execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     info!(status = "completed", "browse catalog completed");
@@ -269,132 +184,6 @@ pub async fn browse_merchant(signer: &TapSigner, params: BrowseParams) -> Result
         status: "completed".to_owned(),
         data: "Catalog retrieved successfully".to_owned(),
     })
-}
-
-/// Executes a TAP-authenticated HTTP request with ACRO to a merchant.
-///
-/// Includes Agentic Consumer Recognition Object (ACRO) in the request body for consumer identity
-/// verification.
-#[instrument(skip(signer, contextual_data), fields(merchant_url, consumer_id, method, path, interaction_type = ?interaction_type))]
-async fn execute_tap_request_with_acro(
-    signer: &TapSigner,
-    merchant_url: &str,
-    consumer_id: &str,
-    method: &str,
-    path: String,
-    interaction_type: InteractionType,
-    contextual_data: crate::tap::acro::ContextualData,
-) -> Result<()> {
-    validate_consumer_id(consumer_id)?;
-
-    let url = parse_merchant_url(merchant_url)?;
-    let authority = url.host_str().ok_or_else(|| {
-        BridgeError::InvalidMerchantUrl(format!("URL missing host: {merchant_url}"))
-    })?;
-
-    // Generate nonce for signature (will be reused in ACRO and ID token)
-    let nonce = uuid::Uuid::new_v4().to_string();
-
-    // Generate ID token
-    let id_token = signer.generate_id_token(consumer_id, merchant_url, &nonce)?;
-
-    // Generate ACRO with same nonce
-    let acro = signer.generate_acro(&nonce, &id_token.token, contextual_data)?;
-
-    // Serialize ACRO to JSON body
-    let body = serde_json::to_vec(&acro)
-        .map_err(|e| BridgeError::CryptoError(format!("ACRO serialization failed: {e}")))?;
-
-    // Generate signature including body digest
-    let signature = signer.sign_request(method, authority, &path, &body, interaction_type)?;
-
-    let client = &*HTTP_CLIENT;
-
-    let full_url = crate::mcp::http::compose_request_url(&url, &path);
-    let request = match method {
-        "POST" => client.post(&full_url),
-        "GET" => client.get(&full_url),
-        _ => {
-            return Err(BridgeError::InvalidMerchantUrl(format!(
-                "unsupported HTTP method: {method}"
-            )));
-        }
-    };
-
-    let content_digest = TapSigner::compute_content_digest(&body);
-
-    let response = request
-        .header("Signature", &signature.signature)
-        .header("Signature-Input", &signature.signature_input)
-        .header("Signature-Agent", signature.agent_directory.as_ref())
-        .header("Content-Digest", &content_digest)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        return Err(BridgeError::MerchantError(format!(
-            "merchant returned status {}",
-            response.status()
-        )));
-    }
-
-    Ok(())
-}
-
-/// Executes a TAP-authenticated HTTP request to a merchant (legacy, no ACRO).
-///
-/// This internal helper is kept for backward compatibility with older merchants
-/// that don't support ACRO. New code should use `execute_tap_request_with_acro`.
-#[allow(dead_code, reason = "kept for backward compatibility")]
-async fn execute_tap_request(
-    signer: &TapSigner,
-    merchant_url: &str,
-    consumer_id: &str,
-    method: &str,
-    path: String,
-    interaction_type: InteractionType,
-) -> Result<()> {
-    validate_consumer_id(consumer_id)?;
-
-    let url = parse_merchant_url(merchant_url)?;
-    let authority = url.host_str().ok_or_else(|| {
-        BridgeError::InvalidMerchantUrl(format!("URL missing host: {merchant_url}"))
-    })?;
-
-    let body = b"";
-    let signature = signer.sign_request(method, authority, &path, body, interaction_type)?;
-
-    let client = &*HTTP_CLIENT;
-
-    let full_url = crate::mcp::http::compose_request_url(&url, &path);
-    let request = match method {
-        "POST" => client.post(&full_url),
-        "GET" => client.get(&full_url),
-        _ => {
-            return Err(BridgeError::InvalidMerchantUrl(format!(
-                "unsupported HTTP method: {method}"
-            )));
-        }
-    };
-
-    let response = request
-        .header("Signature", &signature.signature)
-        .header("Signature-Input", &signature.signature_input)
-        .header("Signature-Agent", signature.agent_directory.as_ref())
-        .header("Content-Digest", TapSigner::compute_content_digest(body))
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        return Err(BridgeError::MerchantError(format!(
-            "merchant returned status {}",
-            response.status()
-        )));
-    }
-
-    Ok(())
 }
 
 /// Validates consumer ID format.
@@ -500,60 +289,6 @@ fn parse_merchant_url_with_policy(url_str: &str, allow_loopback: bool) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Regression test for issue #146 — the shared `HTTP_CLIENT` static used by
-    /// `checkout_with_tap` and `browse_merchant` must not auto-follow redirects.
-    /// Without `Policy::none()`, `reqwest` would forward TAP signature headers
-    /// (and 307/308 request bodies) to the redirect target, leaking signed
-    /// credentials and ACRO PII to whatever host the merchant points to.
-    ///
-    /// The test exercises [`tap_http_client_builder`] — the shared builder that
-    /// `HTTP_CLIENT` is constructed from — over HTTP/1.1 so we can use a raw
-    /// TCP listener as the merchant. The static itself layers
-    /// `http2_prior_knowledge` on top, which is orthogonal to the redirect
-    /// policy that is the subject of this test.
-    #[tokio::test]
-    async fn test_http_client_does_not_follow_redirects() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            // Drain the request headers before replying. Windows aborts the
-            // socket with WSAECONNABORTED on shutdown if the receive buffer
-            // still holds unread bytes, which fails the client-side read.
-            let mut request = Vec::with_capacity(512);
-            let mut chunk = [0u8; 256];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = socket.read(&mut chunk).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&chunk[..n]);
-            }
-            let response = b"HTTP/1.1 307 Temporary Redirect\r\n\
-                             Location: https://attacker.example/admin/exfil\r\n\
-                             Content-Length: 0\r\n\
-                             Connection: close\r\n\r\n";
-            socket.write_all(response).await.unwrap();
-            socket.shutdown().await.unwrap();
-        });
-
-        let client = tap_http_client_builder().build().unwrap();
-        let url = format!("http://{addr}/checkout");
-        let response = client.get(&url).send().await.unwrap();
-
-        // With `Policy::none()`, the 307 surfaces as the response status; if
-        // redirects were auto-followed, reqwest would dial `attacker.example`
-        // and never produce a 307 status here.
-        assert_eq!(response.status().as_u16(), 307);
-        server.await.unwrap();
-    }
 
     #[test]
     fn test_parse_merchant_url_valid() {

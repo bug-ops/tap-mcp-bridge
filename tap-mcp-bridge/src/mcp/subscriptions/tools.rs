@@ -2,10 +2,7 @@
 //!
 //! Provides TAP-authenticated subscription operations.
 
-use std::{sync::LazyLock, time::Duration};
-
 use chrono::{DateTime, Utc};
-use reqwest::Client;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
@@ -17,32 +14,12 @@ use super::{
 use crate::{
     error::Result,
     mcp::{
-        http::{HttpMethod, build_url_with_query, execute_tap_request_with_acro},
-        models::Address,
+        context::ConsumerContext,
+        http::{HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request},
+        models::{Address, CurrencyCode},
     },
-    tap::{InteractionType, TapSigner, acro::ContextualData},
+    tap::{InteractionType, TapSigner},
 };
-
-/// Timeout for subscription HTTP requests in seconds.
-const SUBSCRIPTION_REQUEST_TIMEOUT_SECS: u64 = 30;
-
-/// Shared HTTP client for all subscription requests.
-///
-/// This static client is initialized once and reused across all requests,
-/// providing connection pooling and reducing per-request overhead.
-///
-/// Redirects are disabled to prevent TAP-signed credentials and request bodies
-/// from being forwarded to a redirect target — see [`crate::mcp::http::create_http_client`]
-/// for the rationale.
-static SUBSCRIPTION_HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
-    Client::builder()
-        .timeout(Duration::from_secs(SUBSCRIPTION_REQUEST_TIMEOUT_SECS))
-        .pool_max_idle_per_host(100)
-        .http2_prior_knowledge()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("failed to create subscription HTTP client")
-});
 
 // ============================================================================
 // Tool Parameters
@@ -65,16 +42,9 @@ pub struct GetPlansParams {
     pub page: Option<u32>,
     /// Items per page.
     pub per_page: Option<u32>,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for retrieving a single plan.
@@ -86,16 +56,9 @@ pub struct GetPlanParams {
     pub consumer_id: String,
     /// Plan identifier.
     pub plan_id: String,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for creating a subscription.
@@ -119,16 +82,6 @@ pub struct CreateSubscriptionParams {
     pub merchant_public_key_pem: Option<String>,
     /// Promo code.
     pub promo_code: Option<String>,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
 }
 
 /// Parameters for retrieving a subscription.
@@ -140,16 +93,9 @@ pub struct GetSubscriptionParams {
     pub consumer_id: String,
     /// Subscription identifier.
     pub subscription_id: String,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for updating a subscription.
@@ -167,16 +113,6 @@ pub struct UpdateSubscriptionParams {
     pub plan_id: Option<String>,
     /// Proration behavior.
     pub proration_behavior: Option<ProrationBehavior>,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
 }
 
 /// Proration behavior for mid-cycle changes.
@@ -206,16 +142,6 @@ pub struct CancelSubscriptionParams {
     pub reason: Option<String>,
     /// Request refund for unused time.
     pub request_refund: Option<bool>,
-    /// Country code for ACRO contextual data (ISO 3166-1 alpha-2).
-    pub country_code: String,
-    /// Postal/ZIP code for ACRO contextual data.
-    pub zip: String,
-    /// Client IP address for ACRO contextual data.
-    pub ip_address: String,
-    /// User agent string for ACRO contextual data.
-    pub user_agent: String,
-    /// Platform identifier for ACRO contextual data.
-    pub platform: String,
 }
 
 /// Parameters for pausing a subscription.
@@ -231,16 +157,6 @@ pub struct PauseSubscriptionParams {
     pub resume_at: Option<DateTime<Utc>>,
     /// Pause reason.
     pub reason: Option<String>,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
 }
 
 /// Parameters for resuming a subscription.
@@ -254,16 +170,6 @@ pub struct ResumeSubscriptionParams {
     pub subscription_id: String,
     /// Whether to charge immediately for resumed period.
     pub charge_immediately: Option<bool>,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
 }
 
 /// Parameters for reporting usage.
@@ -283,16 +189,6 @@ pub struct ReportUsageParams {
     pub idempotency_key: Option<String>,
     /// Action (set or increment).
     pub action: Option<UsageAction>,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
 }
 
 /// Parameters for getting usage summary.
@@ -304,16 +200,9 @@ pub struct GetUsageParams {
     pub consumer_id: String,
     /// Subscription identifier.
     pub subscription_id: String,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for updating payment method.
@@ -329,16 +218,6 @@ pub struct UpdatePaymentMethodParams {
     pub payment_method: crate::mcp::payment::PaymentMethodParams,
     /// Merchant RSA public key for APC.
     pub merchant_public_key_pem: String,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
 }
 
 /// Parameters for previewing proration.
@@ -354,16 +233,6 @@ pub struct PreviewProrationParams {
     pub target_plan_id: Option<String>,
     /// Target quantity (for quantity change).
     pub target_quantity: Option<u32>,
-    /// Consumer country code (ACRO contextual data).
-    pub country_code: String,
-    /// Consumer postal/ZIP code (ACRO contextual data).
-    pub zip: String,
-    /// Consumer IP address (ACRO contextual data).
-    pub ip_address: String,
-    /// Consumer user agent (ACRO contextual data).
-    pub user_agent: String,
-    /// Consumer platform (ACRO contextual data).
-    pub platform: String,
 }
 
 // ============================================================================
@@ -381,8 +250,8 @@ pub struct ProrationPreview {
     pub net_amount: Decimal,
     /// When proration would apply.
     pub effective_date: DateTime<Utc>,
-    /// Currency code.
-    pub currency: String,
+    /// Currency code (ISO 4217).
+    pub currency: CurrencyCode,
     /// Line items breakdown.
     pub line_items: Vec<ProrationLineItem>,
 }
@@ -418,16 +287,6 @@ pub async fn get_subscription_plans(
 ) -> Result<PlanCatalog> {
     info!("fetching subscription plans");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     let mut query_params = vec![("consumer_id", params.consumer_id.clone())];
     if let Some(ref cycle) = params.billing_cycle {
         query_params.push(("billing_cycle", cycle.clone()));
@@ -450,18 +309,15 @@ pub async fn get_subscription_plans(
         &query_params.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>(),
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     let catalog: PlanCatalog = serde_json::from_slice(&response).map_err(|e| {
@@ -483,16 +339,6 @@ pub async fn get_subscription_plan(
 ) -> Result<SubscriptionPlan> {
     info!("fetching subscription plan");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.plan_id, "plan_id")?;
 
     let path = build_url_with_query(&format!("/subscriptions/plans/{}", params.plan_id), &[(
@@ -500,18 +346,15 @@ pub async fn get_subscription_plan(
         &params.consumer_id,
     )])?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     let plan: SubscriptionPlan = serde_json::from_slice(&response).map_err(|e| {
@@ -549,23 +392,13 @@ pub async fn create_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("creating subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
+    let nonce = uuid::Uuid::new_v4().to_string();
     let apc = if let (Some(payment_method), Some(merchant_key_pem)) =
         (params.payment_method, params.merchant_public_key_pem)
     {
         let merchant_public_key =
             crate::tap::apc::RsaPublicKey::from_pem(merchant_key_pem.as_bytes())?;
         let payment_method = payment_method.try_into()?;
-        let nonce = uuid::Uuid::new_v4().to_string();
         let apc_jwe = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
         Some(serde_json::to_string(&apc_jwe).map_err(|e| {
             crate::error::BridgeError::CryptoError(format!("APC serialization failed: {e}"))
@@ -585,18 +418,15 @@ pub async fn create_subscription(
 
     let path = build_url_with_query("/subscriptions", &[("consumer_id", &params.consumer_id)])?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::prepared(nonce, &request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -618,16 +448,6 @@ pub async fn get_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("fetching subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let path = build_url_with_query(&format!("/subscriptions/{}", params.subscription_id), &[(
@@ -635,18 +455,15 @@ pub async fn get_subscription(
         &params.consumer_id,
     )])?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -679,16 +496,6 @@ pub async fn update_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("updating subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = UpdateSubscriptionRequest {
@@ -702,18 +509,15 @@ pub async fn update_subscription(
         &params.consumer_id,
     )])?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Put,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Put,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -746,16 +550,6 @@ pub async fn cancel_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("canceling subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = CancelSubscriptionRequest {
@@ -769,18 +563,15 @@ pub async fn cancel_subscription(
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -811,16 +602,6 @@ pub async fn pause_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("pausing subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body =
@@ -831,18 +612,15 @@ pub async fn pause_subscription(
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -871,16 +649,6 @@ pub async fn resume_subscription(
 ) -> Result<SubscriptionResponse> {
     info!("resuming subscription");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = ResumeSubscriptionRequest { charge_immediately: params.charge_immediately };
@@ -890,18 +658,15 @@ pub async fn resume_subscription(
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -930,16 +695,6 @@ struct ReportUsageRequest {
 pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Result<UsageRecord> {
     info!("reporting usage");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = ReportUsageRequest {
@@ -954,18 +709,15 @@ pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Resu
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let usage_record: UsageRecord = serde_json::from_slice(&response).map_err(|e| {
@@ -984,16 +736,6 @@ pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Resu
 pub async fn get_usage(signer: &TapSigner, params: GetUsageParams) -> Result<UsageSummary> {
     info!("fetching usage summary");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let path = build_url_with_query(
@@ -1001,18 +743,15 @@ pub async fn get_usage(signer: &TapSigner, params: GetUsageParams) -> Result<Usa
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
     let usage_summary: UsageSummary = serde_json::from_slice(&response).map_err(|e| {
@@ -1040,16 +779,6 @@ pub async fn update_payment_method(
 ) -> Result<SubscriptionResponse> {
     info!("updating payment method");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     let merchant_public_key =
         crate::tap::apc::RsaPublicKey::from_pem(params.merchant_public_key_pem.as_bytes())?;
     let payment_method = params.payment_method.try_into()?;
@@ -1068,18 +797,15 @@ pub async fn update_payment_method(
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Put,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Put,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::prepared(nonce, &request_body)?,
+        auth: None,
+    })
     .await?;
 
     let subscription: SubscriptionResponse = serde_json::from_slice(&response).map_err(|e| {
@@ -1110,16 +836,6 @@ pub async fn preview_proration(
 ) -> Result<ProrationPreview> {
     info!("previewing proration");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = PreviewProrationRequest {
@@ -1132,18 +848,15 @@ pub async fn preview_proration(
         &[("consumer_id", &params.consumer_id)],
     )?;
 
-    let client = &*SUBSCRIPTION_HTTP_CLIENT;
-    let response = execute_tap_request_with_acro(
-        client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
     let proration_preview: ProrationPreview = serde_json::from_slice(&response).map_err(|e| {
@@ -1160,6 +873,19 @@ mod tests {
     // ========================================================================
     // ProrationBehavior Serialization Tests
     // ========================================================================
+
+    #[test]
+    fn test_proration_preview_validates_and_normalizes_currency() {
+        let preview = |currency: &str| {
+            serde_json::from_value::<ProrationPreview>(serde_json::json!({
+                "credit_amount": "1", "charge_amount": "2", "net_amount": "1",
+                "effective_date": "2026-01-01T00:00:00Z", "currency": currency, "line_items": []
+            }))
+        };
+
+        assert_eq!(preview("usd").unwrap().currency.as_str(), "USD");
+        assert!(preview("dollars").is_err());
+    }
 
     #[test]
     fn test_proration_behavior_create_prorations_serialization() {

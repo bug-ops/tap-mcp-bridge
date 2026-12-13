@@ -11,14 +11,15 @@ use tracing::{info, instrument};
 use crate::{
     error::Result,
     mcp::{
+        context::ConsumerContext,
         http::{
-            HttpMethod, build_url_with_query, create_http_client, execute_tap_request_with_acro,
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
             validate_search_param,
         },
         models::{Product, ProductCatalog},
     },
     merchant::{DefaultMerchant, MerchantApi},
-    tap::{InteractionType, TapSigner, acro::ContextualData},
+    tap::{InteractionType, TapSigner},
 };
 
 /// Singleton instance of the default merchant to avoid repeated allocations.
@@ -37,17 +38,9 @@ pub struct GetProductsParams {
     /// Consumer identifier.
     pub consumer_id: String,
 
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 
     // Filters
     /// Product category filter (optional).
@@ -69,18 +62,9 @@ pub struct GetProductParams {
     pub consumer_id: String,
     /// Product ID.
     pub product_id: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Response from merchant's product catalog endpoint.
@@ -107,7 +91,10 @@ struct ProductCatalogResponse {
 /// ```no_run
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
-///     mcp::products::{GetProductsParams, get_products},
+///     mcp::{
+///         context::ConsumerContext,
+///         products::{GetProductsParams, get_products},
+///     },
 ///     tap::TapSigner,
 /// };
 ///
@@ -118,11 +105,13 @@ struct ProductCatalogResponse {
 /// let params = GetProductsParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
+///     context: ConsumerContext {
+///         country_code: "US".into(),
+///         zip: "94025".into(),
+///         ip_address: "192.168.1.100".into(),
+///         user_agent: "Mozilla/5.0".into(),
+///         platform: "macOS".into(),
+///     },
 ///     category: Some("electronics".into()),
 ///     search: None,
 ///     page: Some(1),
@@ -143,23 +132,13 @@ pub async fn get_products(signer: &TapSigner, params: GetProductsParams) -> Resu
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, _merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
 pub async fn get_products_with<M: MerchantApi>(
     signer: &TapSigner,
-    _merchant: &M,
+    merchant: &M,
     params: GetProductsParams,
 ) -> Result<ProductCatalog> {
     info!("fetching product catalog");
-
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
 
     // Validate search parameters
     if let Some(ref category) = params.category {
@@ -193,18 +172,15 @@ pub async fn get_products_with<M: MerchantApi>(
 
     let path = build_url_with_query("/products", &query_params)?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: merchant.auth_config(),
+    })
     .await?;
 
     // Note: For now, we're using the standard response format since DefaultMerchant
@@ -236,7 +212,10 @@ pub async fn get_products_with<M: MerchantApi>(
 /// ```no_run
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
-///     mcp::products::{GetProductParams, get_product},
+///     mcp::{
+///         context::ConsumerContext,
+///         products::{GetProductParams, get_product},
+///     },
 ///     tap::TapSigner,
 /// };
 ///
@@ -248,11 +227,13 @@ pub async fn get_products_with<M: MerchantApi>(
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
 ///     product_id: "prod-456".into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
+///     context: ConsumerContext {
+///         country_code: "US".into(),
+///         zip: "94025".into(),
+///         ip_address: "192.168.1.100".into(),
+///         user_agent: "Mozilla/5.0".into(),
+///         platform: "macOS".into(),
+///     },
 /// };
 ///
 /// let product = get_product(&signer, params).await?;
@@ -269,23 +250,13 @@ pub async fn get_product(signer: &TapSigner, params: GetProductParams) -> Result
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, _merchant, params), fields(merchant_url = %params.merchant_url, product_id = %params.product_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, product_id = %params.product_id))]
 pub async fn get_product_with<M: MerchantApi>(
     signer: &TapSigner,
-    _merchant: &M,
+    merchant: &M,
     params: GetProductParams,
 ) -> Result<Product> {
     info!("fetching product details");
-
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
 
     crate::mcp::tools::validate_path_id(&params.product_id, "product_id")?;
 
@@ -294,18 +265,15 @@ pub async fn get_product_with<M: MerchantApi>(
         &params.consumer_id,
     )])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: merchant.auth_config(),
+    })
     .await?;
 
     let product: Product = serde_json::from_slice(&response).map_err(|e| {
@@ -324,11 +292,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "94025".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Mozilla/5.0".to_owned(),
+                platform: "Linux".to_owned(),
+            },
             category: Some("electronics".to_owned()),
             search: None,
             page: Some(1),
@@ -344,11 +314,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://shop.example.com".to_owned(),
             consumer_id: "consumer-abc".to_owned(),
-            country_code: "CA".to_owned(),
-            zip: "M5H2N2".to_owned(),
-            ip_address: "10.0.0.1".to_owned(),
-            user_agent: "Chrome/120.0".to_owned(),
-            platform: "Windows".to_owned(),
+            context: ConsumerContext {
+                country_code: "CA".to_owned(),
+                zip: "M5H2N2".to_owned(),
+                ip_address: "10.0.0.1".to_owned(),
+                user_agent: "Chrome/120.0".to_owned(),
+                platform: "Windows".to_owned(),
+            },
             category: None,
             search: None,
             page: None,
@@ -366,11 +338,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-456".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.1.100".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
+            context: ConsumerContext {
+                country_code: "GB".to_owned(),
+                zip: "SW1A1AA".to_owned(),
+                ip_address: "192.168.1.100".to_owned(),
+                user_agent: "Safari/17.0".to_owned(),
+                platform: "macOS".to_owned(),
+            },
             category: Some("books".to_owned()),
             search: Some("rust programming".to_owned()),
             page: Some(2),
@@ -387,11 +361,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-789".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "10001".to_owned(),
-            ip_address: "172.16.0.1".to_owned(),
-            user_agent: "Firefox/121.0".to_owned(),
-            platform: "Linux".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "10001".to_owned(),
+                ip_address: "172.16.0.1".to_owned(),
+                user_agent: "Firefox/121.0".to_owned(),
+                platform: "Linux".to_owned(),
+            },
             category: None,
             search: None,
             page: Some(u32::MAX),
@@ -407,11 +383,13 @@ mod tests {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
             product_id: "prod-456".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "94025".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Mozilla/5.0".to_owned(),
+                platform: "Linux".to_owned(),
+            },
         };
 
         assert_eq!(params.product_id, "prod-456");
@@ -427,11 +405,13 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "test-user".to_owned(),
                 product_id: product_id.to_owned(),
-                country_code: "FR".to_owned(),
-                zip: "75001".to_owned(),
-                ip_address: "192.168.0.1".to_owned(),
-                user_agent: "TestAgent/1.0".to_owned(),
-                platform: "iOS".to_owned(),
+                context: ConsumerContext {
+                    country_code: "FR".to_owned(),
+                    zip: "75001".to_owned(),
+                    ip_address: "192.168.0.1".to_owned(),
+                    user_agent: "TestAgent/1.0".to_owned(),
+                    platform: "iOS".to_owned(),
+                },
             };
 
             assert_eq!(params.product_id, product_id);
@@ -487,18 +467,20 @@ mod tests {
             let params = GetProductsParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                country_code: code.to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: code.to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
                 category: None,
                 search: None,
                 page: None,
                 per_page: None,
             };
 
-            assert_eq!(params.country_code, code);
+            assert_eq!(params.context.country_code, code);
         }
     }
 
@@ -511,14 +493,16 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
                 product_id: "prod-test".to_owned(),
-                country_code: "US".to_owned(),
-                zip: zip.to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: zip.to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
-            assert_eq!(params.zip, zip);
+            assert_eq!(params.context.zip, zip);
         }
     }
 
@@ -536,18 +520,20 @@ mod tests {
             let params = GetProductsParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: ip.to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: ip.to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
                 category: None,
                 search: None,
                 page: None,
                 per_page: None,
             };
 
-            assert_eq!(params.ip_address, ip);
+            assert_eq!(params.context.ip_address, ip);
         }
     }
 
@@ -566,14 +552,16 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
                 product_id: "prod-test".to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: ua.to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: ua.to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
-            assert_eq!(params.user_agent, ua);
+            assert_eq!(params.context.user_agent, ua);
         }
     }
 
@@ -585,18 +573,20 @@ mod tests {
             let params = GetProductsParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: platform.to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: platform.to_owned(),
+                },
                 category: None,
                 search: None,
                 page: None,
                 per_page: None,
             };
 
-            assert_eq!(params.platform, platform);
+            assert_eq!(params.context.platform, platform);
         }
     }
 
@@ -605,11 +595,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "12345".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Test/1.0".to_owned(),
+                platform: "Test".to_owned(),
+            },
             category: None,
             search: Some(String::new()),
             page: None,
@@ -624,11 +616,13 @@ mod tests {
         let params = GetProductsParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "12345".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Test/1.0".to_owned(),
+                platform: "Test".to_owned(),
+            },
             category: None,
             search: None,
             page: Some(0),
