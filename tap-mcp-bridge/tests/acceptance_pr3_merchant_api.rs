@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use tap_mcp_bridge::{
     BridgeError, DefaultMerchant,
     mcp::{cart, orders, payment, products, subscriptions::tools as subs, tools},
-    merchant::{AuthConfig, EndpointConfig, FieldMappingConfig, MerchantConfig},
+    merchant::{
+        AuthConfig, DefaultSubscriptionMerchant, EndpointConfig, FieldMappingConfig, MerchantConfig,
+    },
     tap::TapSigner,
 };
 
@@ -176,9 +178,13 @@ where
     let payment = json!({"order_id": "o1", "payment_method": card,
                          "merchant_public_key_pem": PUBLIC_KEY_PEM});
     let subscription = json!({"subscription_id": "sub-1"});
+    let subscriptions = DefaultSubscriptionMerchant::new(merchant.clone());
     macro_rules! case {
-        ($function:path, $extra:expr) => {{
-            let outcome = $function(&signer, merchant, params(url, &$extra)).await;
+        ($function:path, $extra:expr) => {
+            case!(merchant, $function, $extra)
+        };
+        ($merchant:expr, $function:path, $extra:expr) => {{
+            let outcome = $function(&signer, $merchant, params(url, &$extra)).await;
             check(stringify!($function), outcome.err());
         }};
     }
@@ -194,25 +200,27 @@ where
     case!(orders::get_order, json!({"order_id": "o1"}));
     case!(payment::process_payment, payment);
     case!(payment::process_payment_rate_limited, payment);
-    case!(subs::get_subscription_plans, json!({}));
-    case!(subs::get_subscription_plan, json!({"plan_id": "plan-1"}));
-    case!(subs::create_subscription, json!({"plan_id": "plan-1"}));
-    case!(subs::get_subscription, subscription);
-    case!(subs::update_subscription, subscription);
-    case!(subs::cancel_subscription, subscription);
-    case!(subs::pause_subscription, subscription);
-    case!(subs::resume_subscription, subscription);
+    case!(&subscriptions, subs::get_subscription_plans, json!({}));
+    case!(&subscriptions, subs::get_subscription_plan, json!({"plan_id": "plan-1"}));
+    case!(&subscriptions, subs::create_subscription, json!({"plan_id": "plan-1"}));
+    case!(&subscriptions, subs::get_subscription, subscription);
+    case!(&subscriptions, subs::update_subscription, subscription);
+    case!(&subscriptions, subs::cancel_subscription, subscription);
+    case!(&subscriptions, subs::pause_subscription, subscription);
+    case!(&subscriptions, subs::resume_subscription, subscription);
     case!(
+        &subscriptions,
         subs::report_usage,
         json!({"subscription_id": "sub-1", "metric_id": "m", "quantity": 1})
     );
-    case!(subs::get_usage, subscription);
+    case!(&subscriptions, subs::get_usage, subscription);
     case!(
+        &subscriptions,
         subs::update_payment_method,
         json!({"subscription_id": "sub-1", "payment_method": card,
                "merchant_public_key_pem": PUBLIC_KEY_PEM})
     );
-    case!(subs::preview_proration, subscription);
+    case!(&subscriptions, subs::preview_proration, subscription);
 }
 
 // #350

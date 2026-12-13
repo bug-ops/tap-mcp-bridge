@@ -1,6 +1,6 @@
 # Spec 020 — `tap-mcp-server` Binary: MCP Stdio Server Exposing TAP Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing, the merchant auth changes and the rmcp 3.13 upgrade)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing, the merchant auth changes, the rmcp 3.13 upgrade and the merchant routing batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -66,20 +66,23 @@ against, with shutdown on Ctrl-C or when stdin closes.
 | FR-10 | WHEN a `tools/call` line carries an explicit `null` as `arguments`, `inputResponses` or `requestState` THE SYSTEM SHALL accept the call: a stdin filter in front of the codec replaces the `null` with `{}`, `{}` and `""` respectively, also when the line starts with a byte order mark (`rmcp` `~3.13` rejects these `null`s) | must |
 | FR-11 | THE SYSTEM SHALL NOT log tool arguments at any `RUST_LOG` level ([[019-observability]] FR-6) | must |
 | FR-12 | WHEN `TAP_SIGNING_ALGORITHM` is unset THE SYSTEM SHALL sign with Ed25519; WHEN it is set to anything but `ed25519` or `rsa-pss-sha256`, including empty, THE SYSTEM SHALL reject startup without echoing the value | must |
-| FR-13 | WHEN the algorithm is `rsa-pss-sha256` THE SYSTEM SHALL read `TAP_SIGNING_KEY` as standard base64, on one line, of an unencrypted PKCS#8 DER RSA private key of 2048 to 8192 bits, and SHALL reject startup otherwise | must |
+| FR-13 | WHEN the algorithm is `rsa-pss-sha256` THE SYSTEM SHALL read `TAP_SIGNING_KEY` as standard base64, on one line, of exactly one unencrypted PKCS#8 DER structure holding an RSA private key of 2048 to 8192 bits, and SHALL reject startup otherwise, also for bytes before or after it | must |
 | FR-14 | WHEN `TAP_SIGNING_KEY` is not valid UTF-8 or cannot be loaded THE SYSTEM SHALL fail with an error that contains no part of the value | must |
 | FR-15 | WHEN the server starts THE SYSTEM SHALL load the TOML files listed in `TAP_MERCHANT_CONFIGS` (separated like `PATH`; unset or empty means none) and SHALL fail startup if a file does not load, has no `base_url`, or repeats the origin of another file | must |
 | FR-16 | WHEN a merchant tool is called THE SYSTEM SHALL use the configured merchant whose `base_url` has the origin of `merchant_url`, and otherwise the default merchant, so that credentials never go to another origin | must |
 | FR-17 | WHEN a merchant tool is called THE SYSTEM SHALL apply the server-wide rate limit first ([[018-security-hardening]] FR-9) | must |
 | FR-18 | WHEN the server sends a `-32602` (invalid params) error THE SYSTEM SHALL omit its `data`, which can quote client values | must |
 | FR-19 | WHEN MCP initialization fails THE SYSTEM SHALL report a fixed text per failure kind; a transport failure additionally reports the SDK's operation context and the I/O error. The report contains nothing the client sent | must |
+| FR-20 | WHEN the only argument is `--print-jwks` THE SYSTEM SHALL load the identity and key variables as for serving (not `TAP_MERCHANT_CONFIGS`), write the public JWKS as one line to stdout and exit 0 without starting an MCP session | must |
+| FR-21 | WHEN the command line holds anything else THE SYSTEM SHALL fail before starting, without echoing the argument | must |
+| FR-22 | WHEN a tool call carries a cart, product, variant, order or item id that breaks [[014-mcp-tool-surface]] FR-24 THE SYSTEM SHALL refuse it while deserializing the parameters, without quoting the value; the `tools/list` schema types them as strings | must |
 
 ## 4. Non-Functional Requirements
 
 | ID | Category | Requirement |
 |----|----------|-------------|
 | NFR-1 | Transport | MCP is served exclusively over stdio with JSON-RPC 2.0 framing: `stdio::transport()` puts the stdin filter and the error redaction around `rmcp`'s codec; no network listener exists in this binary |
-| NFR-2 | Configuration | All configuration is environment-variable-based: `TAP_AGENT_ID`, `TAP_AGENT_DIRECTORY`, `TAP_SIGNING_KEY` (required), `TAP_SIGNING_ALGORITHM` (optional, default `ed25519`), `RUST_LOG` (optional, default `info`), `LOG_FORMAT` (optional, default `pretty`), `TAP_MERCHANT_CONFIGS` (optional) |
+| NFR-2 | Configuration | All configuration is environment-variable-based: `TAP_AGENT_ID`, `TAP_AGENT_DIRECTORY`, `TAP_SIGNING_KEY` (required), `TAP_SIGNING_ALGORITHM` (optional, default `ed25519`), `RUST_LOG` (optional, default `info`), `LOG_FORMAT` (optional, default `pretty`), `TAP_MERCHANT_CONFIGS` (optional). The only command-line argument is `--print-jwks` |
 | NFR-3 | Testability | Inline `#[cfg(test)]` module in `main.rs` covers config validation (including the loopback/userinfo/port-0/traversal/all-equal-byte-key regressions), algorithm selection and key loading, `get_info` identity, tool-list completeness (regression #121), and empty-request schema shape (regression #120) |
 | NFR-4 | Secrets | `TAP_SIGNING_KEY` is read directly from the process environment by this binary at runtime — this is the one place in the project where a `TAP_*` secret is expected to come from an env var rather than the Zeph vault, since the binary itself has no vault integration; the vault is a development-workflow concern for this repo's own contributors, not a deployment requirement for consumers of the binary |
 | NFR-5 | Build | The workspace requires Rust 1.96 or newer |

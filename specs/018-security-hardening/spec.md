@@ -1,6 +1,6 @@
 # Spec 018 — `security` Subsystem: Rate Limiting and Audit Logging
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the merchant auth changes)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch the merchant auth changes and the merchant routing batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -62,6 +62,8 @@ logging path for security events.
 | FR-7 | WHEN `redact_consumer_id` receives any string THE SYSTEM SHALL mask it, keeping the last 4 characters of a longer identifier and dropping the prefix when keeping it would hide nothing (`abc-1234` becomes `****1234`) | must |
 | FR-8 | WHEN the `process_payment` MCP tool is called THE SYSTEM SHALL apply rate limiting before processing the payment | must |
 | FR-9 | WHEN `tap-mcp-server` receives a call of any of its 11 merchant tools THE SYSTEM SHALL first take a token from one server-wide `RateLimiter` (`RateLimitConfig::default()`), before a merchant is selected, and SHALL reject a limited call without contacting a merchant; `process_payment` also keeps its per-consumer limit | must |
+| FR-10 | WHEN a `RateLimiter` refills THE SYSTEM SHALL use integer arithmetic and keep the fraction of time not yet turned into tokens, so that the tokens admitted over an interval do not exceed `burst_size + floor(rate * interval)` and no refill is lost by frequent calls; a full bucket banks no time | must |
+| FR-11 | WHEN `requests_per_second` is 0 THE SYSTEM SHALL never refill, and `acquire_blocking` on an empty bucket SHALL stay pending instead of panicking | must |
 
 ## 4. Non-Functional Requirements
 

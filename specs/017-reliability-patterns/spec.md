@@ -1,6 +1,6 @@
 # Spec 017 — `reliability` Subsystem: Retry with Backoff and Circuit Breaker
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch the wire/transport changes and the merchant routing batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -59,7 +59,7 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 | FR-3 | WHEN a `CircuitBreaker` in `Closed` state observes `failure_threshold` consecutive failures THE SYSTEM SHALL transition to `Open`; any success in `Closed` SHALL reset the failure count | must |
 | FR-4 | WHEN a `CircuitBreaker` in `Open` state has been open for at least `reset_timeout` THE SYSTEM SHALL transition to `HalfOpen` on the next call attempt | must |
 | FR-5 | WHEN a `CircuitBreaker` in `HalfOpen` state observes `success_threshold` consecutive successes THE SYSTEM SHALL transition to `Closed`; WHEN it observes any failure in `HalfOpen` THE SYSTEM SHALL transition back to `Open` | must |
-| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL treat timeouts, connect failures, requests dropped before a response and 5xx statuses (including `MerchantStatus`) as retryable, and validation, security, configuration, `ResponseTooLarge`, `AcceptedResponseUnreadable`, `OutcomeUnknown`, `TokenEndpoint`, `CurrencyMismatch` and `CircuitOpen` errors as not retryable. Retryable means transient, not safe to repeat for a state-changing request | must |
+| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL treat timeouts, connect failures, requests dropped before a response, truncated or undecodable response bodies and 5xx statuses (including `MerchantStatus`) as retryable, and validation, security, configuration, `ResponseTooLarge`, `AcceptedResponseUnreadable`, `OutcomeUnknown`, `TokenEndpoint`, `CurrencyMismatch` and `CircuitOpen` errors as not retryable. Retryable means transient, not safe to repeat for a state-changing request | must |
 | FR-7 | WHEN the `mcp` executor sends a GET with an ACRO THE SYSTEM SHALL apply the default `RetryPolicy` (3 attempts, each signed with a new nonce) behind a circuit breaker per merchant origin (at most 1024, least recently used dropped), counting only retryable errors as failures; every other request SHALL be sent once. Credentials, including an OAuth2 token, are resolved before the breaker and retry loop, so a token endpoint failure is not retried and does not count against the breaker | must |
 | FR-8 | WHEN that breaker is open THE SYSTEM SHALL NOT send, and SHALL return `BridgeError::CircuitOpen`, or the error of the previous attempt when the same call already made one (FR-2) | must |
 
@@ -95,7 +95,7 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: a read whose body is cut off is not retried and counts as a breaker success (#377).
+
 
 ## 8. See Also
 

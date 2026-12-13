@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 use crate::{
     error::{BridgeError, NonSuccessStatus, Result, TokenFailure},
     merchant::config::{AuthHeader, read_secret, sensitive_header},
+    serde_object::ObjectOnly,
     transport::http::body::read_bounded,
 };
 
@@ -236,8 +237,8 @@ async fn read_token(response: Response) -> std::result::Result<TokenResponse, To
         BridgeError::HttpError(_) => TokenFailure::Transport,
         _ => TokenFailure::Malformed,
     })?);
-    let token: TokenResponse =
-        serde_json::from_slice(&body).map_err(|_| TokenFailure::Malformed)?;
+    let ObjectOnly(token) = serde_json::from_slice::<ObjectOnly<TokenResponse>>(&body)
+        .map_err(|_| TokenFailure::Malformed)?;
     if !token.token_type.eq_ignore_ascii_case("bearer") {
         return Err(TokenFailure::NotBearer);
     }

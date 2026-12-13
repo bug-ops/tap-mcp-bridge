@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tap_mcp_bridge::{
     BridgeError, DefaultMerchant,
     mcp::{self, cart, orders, payment, products, subscriptions::tools as subs},
-    merchant::{AuthConfig, MerchantConfig},
+    merchant::{AuthConfig, DefaultSubscriptionMerchant, MerchantConfig},
     tap::TapSigner,
 };
 
@@ -214,21 +214,21 @@ fn payment_extra() -> Value {
            "merchant_public_key_pem": PUBLIC_KEY_PEM})
 }
 
+fn subscription_merchant() -> DefaultSubscriptionMerchant {
+    DefaultSubscriptionMerchant::new(DefaultMerchant::new())
+}
+
 /// Sends every body-bearing operation and returns `(name, request, expected body without apc)`.
 async fn send_mutations(context: bool) -> Vec<(&'static str, Request, Value)> {
     let signer = signer();
     let mut sent = Vec::new();
     macro_rules! case {
-        ($function:path, $extra:expr, $expected:expr) => {{
+        ($function:path, $extra:expr, $expected:expr) => {
+            case!(&DefaultMerchant::new(), $function, $extra, $expected)
+        };
+        ($merchant:expr, $function:path, $extra:expr, $expected:expr) => {{
             let merchant = Merchant::ok();
-            drop(
-                $function(
-                    &signer,
-                    &DefaultMerchant::new(),
-                    params(&merchant.url, context, &$extra),
-                )
-                .await,
-            );
+            drop($function(&signer, $merchant, params(&merchant.url, context, &$extra)).await);
             sent.push((stringify!($function), merchant.single(), $expected));
         }};
     }
@@ -249,30 +249,54 @@ async fn send_mutations(context: bool) -> Vec<(&'static str, Request, Value)> {
     );
     case!(payment::process_payment, payment_extra(), json!({"order_id": "order-1"}));
     case!(
+        &subscription_merchant(),
         subs::create_subscription,
         json!({"plan_id": "plan-1"}),
         json!({"plan_id": "plan-1"})
     );
     case!(
+        &subscription_merchant(),
         subs::update_subscription,
         json!({"subscription_id": "sub-1", "quantity": 2}),
         Value::Null
     );
-    case!(subs::cancel_subscription, json!({"subscription_id": "sub-1"}), Value::Null);
-    case!(subs::pause_subscription, json!({"subscription_id": "sub-1"}), Value::Null);
-    case!(subs::resume_subscription, json!({"subscription_id": "sub-1"}), Value::Null);
     case!(
+        &subscription_merchant(),
+        subs::cancel_subscription,
+        json!({"subscription_id": "sub-1"}),
+        Value::Null
+    );
+    case!(
+        &subscription_merchant(),
+        subs::pause_subscription,
+        json!({"subscription_id": "sub-1"}),
+        Value::Null
+    );
+    case!(
+        &subscription_merchant(),
+        subs::resume_subscription,
+        json!({"subscription_id": "sub-1"}),
+        Value::Null
+    );
+    case!(
+        &subscription_merchant(),
         subs::report_usage,
         json!({"subscription_id": "sub-1", "metric_id": "m", "quantity": 1}),
         Value::Null
     );
     case!(
+        &subscription_merchant(),
         subs::update_payment_method,
         json!({"subscription_id": "sub-1", "payment_method": card("12"),
                "merchant_public_key_pem": PUBLIC_KEY_PEM}),
         Value::Null
     );
-    case!(subs::preview_proration, json!({"subscription_id": "sub-1"}), Value::Null);
+    case!(
+        &subscription_merchant(),
+        subs::preview_proration,
+        json!({"subscription_id": "sub-1"}),
+        Value::Null
+    );
     sent
 }
 
@@ -313,12 +337,12 @@ async fn send_reads() -> Vec<(&'static str, Request)> {
     let signer = signer();
     let mut sent = Vec::new();
     macro_rules! case {
-        ($function:path, $extra:expr) => {{
+        ($function:path, $extra:expr) => {
+            case!(&DefaultMerchant::new(), $function, $extra)
+        };
+        ($merchant:expr, $function:path, $extra:expr) => {{
             let merchant = Merchant::ok();
-            drop(
-                $function(&signer, &DefaultMerchant::new(), params(&merchant.url, true, &$extra))
-                    .await,
-            );
+            drop($function(&signer, $merchant, params(&merchant.url, true, &$extra)).await);
             sent.push((stringify!($function), merchant.single()));
         }};
     }
@@ -329,10 +353,18 @@ async fn send_reads() -> Vec<(&'static str, Request)> {
     case!(cart::get_cart, json!({"cart_id": "c1"}));
     case!(cart::remove_from_cart, json!({"cart_id": "c1", "item_id": "i1"}));
     case!(orders::get_order, json!({"order_id": "o1"}));
-    case!(subs::get_subscription_plans, json!({}));
-    case!(subs::get_subscription_plan, json!({"plan_id": "plan-1"}));
-    case!(subs::get_subscription, json!({"subscription_id": "sub-1"}));
-    case!(subs::get_usage, json!({"subscription_id": "sub-1"}));
+    case!(&subscription_merchant(), subs::get_subscription_plans, json!({}));
+    case!(
+        &subscription_merchant(),
+        subs::get_subscription_plan,
+        json!({"plan_id": "plan-1"})
+    );
+    case!(
+        &subscription_merchant(),
+        subs::get_subscription,
+        json!({"subscription_id": "sub-1"})
+    );
+    case!(&subscription_merchant(), subs::get_usage, json!({"subscription_id": "sub-1"}));
     sent
 }
 
@@ -392,7 +424,7 @@ fn test_apc_nonce_equals_signature_nonce() {
         drop(
             subs::create_subscription(
                 &signer,
-                &DefaultMerchant::new(),
+                &subscription_merchant(),
                 params(&merchant.url, true, &extra),
             )
             .await,
@@ -404,7 +436,7 @@ fn test_apc_nonce_equals_signature_nonce() {
         drop(
             subs::update_payment_method(
                 &signer,
-                &DefaultMerchant::new(),
+                &subscription_merchant(),
                 params(&merchant.url, true, &extra),
             )
             .await,

@@ -11,7 +11,6 @@ pub(crate) mod oauth2;
 pub mod subscription_config;
 pub mod subscription_traits;
 pub mod traits;
-pub mod transform;
 
 pub use config::{
     AuthConfig, EndpointConfig, FieldMappingConfig, MerchantAuth, MerchantConfig, PaginationStyle,
@@ -24,10 +23,8 @@ pub use subscription_config::{
     SubscriptionSettings,
 };
 pub use subscription_traits::{
-    DefaultSubscriptionEndpointResolver, DefaultSubscriptionMerchant, PlanQueryParams,
-    SubscriptionEndpointResolver, SubscriptionMerchantApi,
+    ConfigurableSubscriptionEndpointResolver, DefaultSubscriptionEndpointResolver,
+    DefaultSubscriptionMerchant, SubscriptionDocument, SubscriptionEndpointResolver,
+    SubscriptionMerchantApi,
 };
-pub use traits::{
-    EndpointResolver, FieldMapper, MerchantApi, RequestTransformer, ResponseTransformer,
-};
-pub use transform::Operation;
+pub use traits::{EndpointResolver, FieldMapper, MerchantApi};

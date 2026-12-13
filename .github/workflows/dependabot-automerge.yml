@@ -12,6 +12,8 @@ jobs:
   dependabot:
     name: Auto-merge
     runs-on: ubuntu-latest
+    # Covers the wait for the full CI run.
+    timeout-minutes: 60
     if: github.actor == 'dependabot[bot]'
     steps:
       - name: Fetch Dependabot metadata

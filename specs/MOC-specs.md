@@ -63,6 +63,11 @@ The OAuth2, money and payment-secret change of 2026-12-13 updated 012, 014,
 The rmcp 3.13 upgrade of 2026-12-13 updated 019 and 020 (closes #357,
 #361, #369).
 
+The merchant routing batch of 2026-12-14 updated 009, 012 and 014-020: the tools
+apply merchant endpoints, field mappings, pagination and subscription settings
+(closes #367, #372-#374, #376-#381, #384-#387, #389, #390, #392, #393, #395;
+open follow-ups #397-#405).
+
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged
 sufficient; a redundant BRD was not deemed to add value. Likewise, no

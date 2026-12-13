@@ -85,7 +85,7 @@ including replay protection.
 | FR-15 | WHEN the nonce cache sweeps expired entries THE SYSTEM SHALL visit only the expired ones (a set for the replay lookup and the same nonces ordered by `expires`), and SHALL keep a nonce whose `expires` equals now minus the clock skew tolerance | must |
 | FR-16 | WHEN anything is signed THE SYSTEM SHALL use the algorithm of the signing key and name it in `alg`: `Signature-Input`, `Acro::alg`, `Apc::alg` (`SignatureAlgorithm`) and the ID token header (JWS name) | must |
 | FR-17 | WHEN an RSA key signs an HTTP message, ACRO or APC THE SYSTEM SHALL use RSASSA-PSS with SHA-256 and the longest possible salt; WHEN it signs an ID token THE SYSTEM SHALL use `PS256` (salt 32) | must |
-| FR-18 | WHEN `AgentSigningKey::rsa_pss_from_pkcs8_der` receives anything but an unencrypted PKCS#8 DER RSA key of 2048 to 8192 bits THE SYSTEM SHALL return `BridgeError::CryptoError` without key material. Bytes after a valid structure are accepted (`aws-lc-rs` behavior) | must |
+| FR-18 | WHEN `AgentSigningKey::rsa_pss_from_pkcs8_der` receives anything but exactly one unencrypted PKCS#8 DER structure holding an RSA key of 2048 to 8192 bits, including bytes before or after it, THE SYSTEM SHALL return `BridgeError::CryptoError` without key material | must |
 
 ## 4. Non-Functional Requirements
 

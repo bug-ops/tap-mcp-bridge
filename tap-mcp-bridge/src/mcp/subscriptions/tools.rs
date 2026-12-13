@@ -4,24 +4,26 @@
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
+use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
 use super::{
     lifecycle::SubscriptionResponse,
-    models::{PlanCatalog, SubscriptionPlan, UsageAction, UsageRecord, UsageSummary},
+    models::{
+        PlanCatalog, PlanId, SubscriptionId, SubscriptionPlan, UsageAction, UsageRecord,
+        UsageSummary,
+    },
 };
 use crate::{
-    error::Result,
+    error::{BridgeError, Result},
     mcp::{
         context::ConsumerContext,
-        http::{
-            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted, parse_response,
-        },
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request},
+        merchant_io,
         models::{Address, CurrencyCode, Money},
     },
-    merchant::MerchantApi,
+    merchant::{SubscriptionDocument, SubscriptionMerchantApi},
+    security::redact_consumer_id,
     tap::{InteractionType, TapSigner},
 };
 
@@ -244,30 +246,29 @@ pub struct PreviewProrationParams {
 // ============================================================================
 
 /// Proration preview response.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(from = "ProrationPreviewWire")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProrationPreview {
     /// Credit for unused time on current plan.
-    pub credit_amount: Money,
+    pub credit_amount: Decimal,
     /// Charge for new plan prorated.
-    pub charge_amount: Money,
+    pub charge_amount: Decimal,
     /// Net amount (charge - credit).
-    ///
-    /// Its currency is the `currency` of the wire form, which every other amount shares.
-    pub net_amount: Money,
+    pub net_amount: Decimal,
     /// When proration would apply.
     pub effective_date: DateTime<Utc>,
+    /// Currency of every amount in this document.
+    pub currency: CurrencyCode,
     /// Line items breakdown.
     pub line_items: Vec<ProrationLineItem>,
 }
 
 /// Single line item in proration preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProrationLineItem {
     /// Item description.
     pub description: String,
     /// Item amount.
-    pub amount: Money,
+    pub amount: Decimal,
     /// Item quantity.
     pub quantity: Option<u32>,
     /// Period start.
@@ -276,78 +277,11 @@ pub struct ProrationLineItem {
     pub period_end: DateTime<Utc>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct ProrationPreviewWire {
-    credit_amount: Decimal,
-    charge_amount: Decimal,
-    net_amount: Decimal,
-    effective_date: DateTime<Utc>,
-    currency: CurrencyCode,
-    line_items: Vec<ProrationLineItemWire>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ProrationLineItemWire {
-    description: String,
-    amount: Decimal,
-    quantity: Option<u32>,
-    period_start: DateTime<Utc>,
-    period_end: DateTime<Utc>,
-}
-
-impl From<ProrationPreviewWire> for ProrationPreview {
-    fn from(wire: ProrationPreviewWire) -> Self {
-        let currency = wire.currency;
-        let money = |amount| Money::new(amount, currency.clone());
-        let line_items = wire
-            .line_items
-            .into_iter()
-            .map(|item| ProrationLineItem {
-                description: item.description,
-                amount: money(item.amount),
-                quantity: item.quantity,
-                period_start: item.period_start,
-                period_end: item.period_end,
-            })
-            .collect();
-        Self {
-            credit_amount: money(wire.credit_amount),
-            charge_amount: money(wire.charge_amount),
-            net_amount: money(wire.net_amount),
-            effective_date: wire.effective_date,
-            line_items,
-        }
-    }
-}
-
-/// Fails with [`BridgeError::CurrencyMismatch`](crate::BridgeError::CurrencyMismatch) rather than
-/// write a document that would give an amount the wrong currency.
-impl Serialize for ProrationPreview {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let currency = self.net_amount.currency();
-        let amount = |money: &Money| money.amount_in(currency).map_err(S::Error::custom);
-        let line_items = self
-            .line_items
-            .iter()
-            .map(|item| {
-                Ok(ProrationLineItemWire {
-                    description: item.description.clone(),
-                    amount: amount(&item.amount)?,
-                    quantity: item.quantity,
-                    period_start: item.period_start,
-                    period_end: item.period_end,
-                })
-            })
-            .collect::<std::result::Result<_, S::Error>>()?;
-        ProrationPreviewWire {
-            credit_amount: amount(&self.credit_amount)?,
-            charge_amount: amount(&self.charge_amount)?,
-            net_amount: self.net_amount.amount(),
-            effective_date: self.effective_date,
-            currency: currency.clone(),
-            line_items,
-        }
-        .serialize(serializer)
+impl ProrationPreview {
+    /// Returns `amount` in the currency of this document.
+    #[must_use]
+    pub fn money(&self, amount: Decimal) -> Money {
+        Money::new(amount, self.currency.clone())
     }
 }
 
@@ -360,34 +294,34 @@ impl Serialize for ProrationPreview {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url))]
-pub async fn get_subscription_plans<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
+pub async fn get_subscription_plans<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetPlansParams,
 ) -> Result<PlanCatalog> {
     info!("fetching subscription plans");
 
-    let mut query_params = vec![("consumer_id", params.consumer_id.clone())];
+    let style = merchant.pagination();
+    let page = (params.page, params.per_page);
+    let pages = merchant_io::page_params(style, page.0, page.1)?;
+    let mut query_params = vec![("consumer_id", params.consumer_id.as_str())];
     if let Some(ref cycle) = params.billing_cycle {
-        query_params.push(("billing_cycle", cycle.clone()));
+        query_params.push(("billing_cycle", cycle));
     }
     if let Some(ref pricing) = params.pricing_type {
-        query_params.push(("pricing_type", pricing.clone()));
+        query_params.push(("pricing_type", pricing));
     }
     if params.include_inactive.unwrap_or(false) {
-        query_params.push(("include_inactive", "true".to_owned()));
+        query_params.push(("include_inactive", "true"));
     }
-    if let Some(page) = params.page {
-        query_params.push(("page", page.to_string()));
-    }
-    if let Some(per_page) = params.per_page {
-        query_params.push(("per_page", per_page.to_string()));
-    }
+    query_params.extend(pages.iter().map(|(name, value)| (*name, value.as_str())));
 
-    let path = build_url_with_query(
-        "/subscriptions/plans",
-        &query_params.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>(),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Plan);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().plans_endpoint(),
+        &query_params,
     )?;
 
     let response = execute_tap_request(signer, TapRequest {
@@ -401,9 +335,8 @@ pub async fn get_subscription_plans<M: MerchantApi>(
     })
     .await?;
 
-    let catalog: PlanCatalog = parse_response(&response, "plan catalog")?;
-
-    Ok(catalog)
+    let catalog = merchant_io::read_page(mapper, style, page, "plans", &response, "plan catalog")?;
+    merchant.to_standard_plan_catalog(catalog)
 }
 
 /// Retrieves a single subscription plan.
@@ -411,20 +344,21 @@ pub async fn get_subscription_plans<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
-pub async fn get_subscription_plan<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = %params.plan_id))]
+pub async fn get_subscription_plan<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetPlanParams,
 ) -> Result<SubscriptionPlan> {
+    let plan_id = PlanId::new(params.plan_id)?;
     info!("fetching subscription plan");
 
-    crate::mcp::tools::validate_path_id(&params.plan_id, "plan_id")?;
-
-    let path = build_url_with_query(&format!("/subscriptions/plans/{}", params.plan_id), &[(
-        "consumer_id",
-        &params.consumer_id,
-    )])?;
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Plan);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().plan_endpoint(&plan_id),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -437,15 +371,13 @@ pub async fn get_subscription_plan<M: MerchantApi>(
     })
     .await?;
 
-    let plan: SubscriptionPlan = parse_response(&response, "plan")?;
-
-    Ok(plan)
+    merchant.to_standard_plan(merchant_io::read(mapper, &response, "plan")?)
 }
 
 /// Request body for creating a subscription.
 #[derive(Debug, Serialize)]
 struct CreateSubscriptionRequest {
-    plan_id: String,
+    plan_id: PlanId,
     #[serde(skip_serializing_if = "Option::is_none")]
     quantity: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,12 +395,13 @@ struct CreateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
-pub async fn create_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = %params.plan_id))]
+pub async fn create_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: CreateSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    let plan_id = PlanId::new(params.plan_id)?;
     info!("creating subscription");
 
     let nonce = uuid::Uuid::new_v4().to_string();
@@ -479,15 +412,16 @@ pub async fn create_subscription<M: MerchantApi>(
             crate::tap::apc::RsaPublicKey::from_pem(merchant_key_pem.as_bytes())?;
         let payment_method = payment_method.try_into()?;
         let apc_jwe = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
-        Some(serde_json::to_string(&apc_jwe).map_err(|e| {
-            crate::error::BridgeError::CryptoError(format!("APC serialization failed: {e}"))
-        })?)
+        Some(
+            serde_json::to_string(&apc_jwe)
+                .map_err(|e| BridgeError::CryptoError(format!("APC serialization failed: {e}")))?,
+        )
     } else {
         None
     };
 
     let request_body = CreateSubscriptionRequest {
-        plan_id: params.plan_id,
+        plan_id,
         quantity: params.quantity,
         start_trial: params.start_trial,
         billing_address: params.billing_address,
@@ -495,7 +429,12 @@ pub async fn create_subscription<M: MerchantApi>(
         promo_code: params.promo_code,
     };
 
-    let path = build_url_with_query("/subscriptions", &[("consumer_id", &params.consumer_id)])?;
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().subscriptions_endpoint(),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -503,14 +442,12 @@ pub async fn create_subscription<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::prepared(nonce, &request_body)?,
+        payload: merchant_io::prepared_payload(mapper, nonce, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Retrieves subscription details.
@@ -518,20 +455,21 @@ pub async fn create_subscription<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn get_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn get_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("fetching subscription");
 
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
-
-    let path = build_url_with_query(&format!("/subscriptions/{}", params.subscription_id), &[(
-        "consumer_id",
-        &params.consumer_id,
-    )])?;
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().subscription_endpoint(&subscription_id),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -544,9 +482,7 @@ pub async fn get_subscription<M: MerchantApi>(
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_response(&response, "subscription")?;
-
-    Ok(subscription)
+    merchant.to_standard_subscription(merchant_io::read(mapper, &response, "subscription")?)
 }
 
 /// Request body for updating a subscription.
@@ -555,7 +491,7 @@ struct UpdateSubscriptionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     quantity: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    plan_id: Option<String>,
+    plan_id: Option<PlanId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     proration_behavior: Option<ProrationBehavior>,
 }
@@ -565,26 +501,28 @@ struct UpdateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn update_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn update_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: UpdateSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
+    let plan_id = params.plan_id.map(PlanId::new).transpose()?;
     info!("updating subscription");
-
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = UpdateSubscriptionRequest {
         quantity: params.quantity,
-        plan_id: params.plan_id,
+        plan_id,
         proration_behavior: params.proration_behavior,
     };
 
-    let path = build_url_with_query(&format!("/subscriptions/{}", params.subscription_id), &[(
-        "consumer_id",
-        &params.consumer_id,
-    )])?;
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().subscription_endpoint(&subscription_id),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -592,14 +530,12 @@ pub async fn update_subscription<M: MerchantApi>(
         method: HttpMethod::Put,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Request body for canceling a subscription.
@@ -618,15 +554,14 @@ struct CancelSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn cancel_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn cancel_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: CancelSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("canceling subscription");
-
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = CancelSubscriptionRequest {
         cancel_at_period_end: params.cancel_at_period_end,
@@ -634,8 +569,10 @@ pub async fn cancel_subscription<M: MerchantApi>(
         request_refund: params.request_refund,
     };
 
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/cancel", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().cancel_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -645,14 +582,12 @@ pub async fn cancel_subscription<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Request body for pausing a subscription.
@@ -669,21 +604,23 @@ struct PauseSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn pause_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn pause_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: PauseSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    require(merchant.subscription_settings().supports_pause, "pausing subscriptions")?;
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("pausing subscription");
-
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body =
         PauseSubscriptionRequest { resume_at: params.resume_at, reason: params.reason };
 
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/pause", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().pause_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -693,14 +630,12 @@ pub async fn pause_subscription<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Request body for resuming a subscription.
@@ -715,20 +650,22 @@ struct ResumeSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn resume_subscription<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn resume_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: ResumeSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
+    require(merchant.subscription_settings().supports_pause, "resuming subscriptions")?;
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("resuming subscription");
-
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = ResumeSubscriptionRequest { charge_immediately: params.charge_immediately };
 
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/resume", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().resume_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -738,14 +675,12 @@ pub async fn resume_subscription<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Request body for reporting usage.
@@ -763,15 +698,15 @@ struct ReportUsageRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id, metric_id = %params.metric_id))]
-pub async fn report_usage<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id, metric_id = %params.metric_id))]
+pub async fn report_usage<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: ReportUsageParams,
 ) -> Result<UsageRecord> {
+    require(merchant.subscription_settings().supports_usage, "usage-based billing")?;
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("reporting usage");
-
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
 
     let request_body = ReportUsageRequest {
         metric_id: params.metric_id,
@@ -780,8 +715,10 @@ pub async fn report_usage<M: MerchantApi>(
         action: params.action.unwrap_or(UsageAction::Increment),
     };
 
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/usage", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Usage);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().usage_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -791,14 +728,12 @@ pub async fn report_usage<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Browse,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let usage_record: UsageRecord = parse_accepted(&response)?;
-
-    Ok(usage_record)
+    merchant_io::read_accepted(mapper, &response, Ok)
 }
 
 /// Gets current usage summary.
@@ -806,18 +741,20 @@ pub async fn report_usage<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn get_usage<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn get_usage<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetUsageParams,
 ) -> Result<UsageSummary> {
+    require(merchant.subscription_settings().supports_usage, "usage-based billing")?;
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("fetching usage summary");
 
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
-
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/usage/summary", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Usage);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().usage_summary_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -832,9 +769,7 @@ pub async fn get_usage<M: MerchantApi>(
     })
     .await?;
 
-    let usage_summary: UsageSummary = parse_response(&response, "usage summary")?;
-
-    Ok(usage_summary)
+    merchant.to_standard_usage(merchant_io::read(mapper, &response, "usage summary")?)
 }
 
 /// Request body for updating payment method.
@@ -848,12 +783,13 @@ struct UpdatePaymentMethodRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn update_payment_method<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn update_payment_method<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: UpdatePaymentMethodParams,
 ) -> Result<SubscriptionResponse> {
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
     info!("updating payment method");
 
     let merchant_public_key =
@@ -861,16 +797,15 @@ pub async fn update_payment_method<M: MerchantApi>(
     let payment_method = params.payment_method.try_into()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let apc_jwe = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
-    let apc_json = serde_json::to_string(&apc_jwe).map_err(|e| {
-        crate::error::BridgeError::CryptoError(format!("APC serialization failed: {e}"))
-    })?;
+    let apc_json = serde_json::to_string(&apc_jwe)
+        .map_err(|e| BridgeError::CryptoError(format!("APC serialization failed: {e}")))?;
 
     let request_body = UpdatePaymentMethodRequest { apc: apc_json };
 
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
-
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/payment-method", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Subscription);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().payment_method_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -880,21 +815,19 @@ pub async fn update_payment_method<M: MerchantApi>(
         method: HttpMethod::Put,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::prepared(nonce, &request_body)?,
+        payload: merchant_io::prepared_payload(mapper, nonce, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let subscription: SubscriptionResponse = parse_accepted(&response)?;
-
-    Ok(subscription)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_subscription(raw))
 }
 
 /// Request body for proration preview.
 #[derive(Debug, Serialize)]
 struct PreviewProrationRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
-    target_plan_id: Option<String>,
+    target_plan_id: Option<PlanId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_quantity: Option<u32>,
 }
@@ -904,23 +837,27 @@ struct PreviewProrationRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn preview_proration<M: MerchantApi>(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+pub async fn preview_proration<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: PreviewProrationParams,
 ) -> Result<ProrationPreview> {
+    require(
+        merchant.subscription_settings().supports_proration_preview,
+        "proration previews",
+    )?;
+    let subscription_id = SubscriptionId::new(params.subscription_id)?;
+    let target_plan_id = params.target_plan_id.map(PlanId::new).transpose()?;
     info!("previewing proration");
 
-    crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
+    let request_body =
+        PreviewProrationRequest { target_plan_id, target_quantity: params.target_quantity };
 
-    let request_body = PreviewProrationRequest {
-        target_plan_id: params.target_plan_id,
-        target_quantity: params.target_quantity,
-    };
-
-    let path = build_url_with_query(
-        &format!("/subscriptions/{}/proration-preview", params.subscription_id),
+    let mapper = merchant.subscription_fields(SubscriptionDocument::Proration);
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.subscription_endpoints().proration_preview_endpoint(&subscription_id),
         &[("consumer_id", &params.consumer_id)],
     )?;
 
@@ -930,14 +867,21 @@ pub async fn preview_proration<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Browse,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let proration_preview: ProrationPreview = parse_accepted(&response)?;
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_proration(raw))
+}
 
-    Ok(proration_preview)
+/// Refuses an operation the merchant's settings rule out, before anything is signed.
+fn require(supported: bool, what: &str) -> Result<()> {
+    if supported {
+        Ok(())
+    } else {
+        Err(BridgeError::SubscriptionError(format!("the merchant does not support {what}")))
+    }
 }
 
 #[cfg(test)]
@@ -957,7 +901,7 @@ mod tests {
             }))
         };
 
-        assert_eq!(preview("usd").unwrap().net_amount.currency().as_str(), "USD");
+        assert_eq!(preview("usd").unwrap().currency.as_str(), "USD");
         assert!(preview("dollars").is_err());
     }
 

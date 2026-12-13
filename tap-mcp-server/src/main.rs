@@ -24,6 +24,12 @@
 //!
 //! All merchant tools share one rate limit of 10 calls per second with a burst of 5.
 //!
+//! # Command line
+//!
+//! Without arguments the server serves MCP on stdio. `--print-jwks` writes the public JWKS of the
+//! signing key, to be published in the agent directory, as one line to stdout and exits. It needs
+//! the same identity and key variables. Any other argument is refused.
+//!
 //! # Example
 //!
 //! ```bash
@@ -41,7 +47,14 @@ mod merchants;
 mod observability;
 mod stdio;
 
-use std::{borrow::Cow, env, ffi::OsString, sync::Arc, time::Instant};
+use std::{
+    borrow::Cow,
+    env,
+    ffi::OsString,
+    io::{self, Write as _},
+    sync::Arc,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -71,11 +84,13 @@ use tap_mcp_bridge::{
         },
         checkout_with_tap,
         context::ConsumerContext,
+        ids::{CartId, ItemId, OrderId, ProductId, VariantId},
         models::Address,
         orders::{CreateOrderParams, GetOrderParams, create_order, get_order},
         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
         products::{GetProductParams, GetProductsParams, get_product, get_products},
     },
+    security::redact_consumer_id,
     tap::{AgentSigningKey, SignatureAlgorithm, TapSigner},
 };
 use tracing::{error, info, instrument};
@@ -383,7 +398,8 @@ struct GetProductRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Product ID
-    product_id: String,
+    #[schemars(with = "String")]
+    product_id: ProductId,
     #[serde(flatten)]
     context: ConsumerContextArgs,
 }
@@ -396,11 +412,14 @@ struct AddToCartRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Cart ID (omit to create a new cart)
-    cart_id: Option<String>,
+    #[schemars(with = "Option<String>")]
+    cart_id: Option<CartId>,
     /// Product ID to add
-    product_id: String,
+    #[schemars(with = "String")]
+    product_id: ProductId,
     /// Product variant ID
-    variant_id: Option<String>,
+    #[schemars(with = "Option<String>")]
+    variant_id: Option<VariantId>,
     /// Quantity to add
     quantity: u32,
 }
@@ -413,7 +432,8 @@ struct GetCartRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Cart ID
-    cart_id: String,
+    #[schemars(with = "String")]
+    cart_id: CartId,
     #[serde(flatten)]
     context: ConsumerContextArgs,
 }
@@ -426,9 +446,11 @@ struct UpdateCartItemRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Cart ID
-    cart_id: String,
+    #[schemars(with = "String")]
+    cart_id: CartId,
     /// Cart item ID
-    item_id: String,
+    #[schemars(with = "String")]
+    item_id: ItemId,
     /// New quantity
     quantity: u32,
 }
@@ -441,9 +463,11 @@ struct RemoveFromCartRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Cart ID
-    cart_id: String,
+    #[schemars(with = "String")]
+    cart_id: CartId,
     /// Cart item ID to remove
-    item_id: String,
+    #[schemars(with = "String")]
+    item_id: ItemId,
     #[serde(flatten)]
     context: ConsumerContextArgs,
 }
@@ -489,7 +513,8 @@ struct CreateOrderRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Cart ID
-    cart_id: String,
+    #[schemars(with = "String")]
+    cart_id: CartId,
     /// Shipping address
     shipping_address: AddressRequest,
     /// Billing address (omit to reuse shipping address)
@@ -508,7 +533,8 @@ struct GetOrderRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Order ID
-    order_id: String,
+    #[schemars(with = "String")]
+    order_id: OrderId,
     #[serde(flatten)]
     context: ConsumerContextArgs,
 }
@@ -564,7 +590,8 @@ struct ProcessPaymentRequest {
     /// Consumer identifier
     consumer_id: String,
     /// Order ID
-    order_id: String,
+    #[schemars(with = "String")]
+    order_id: OrderId,
     /// Payment method (sensitive fields are encrypted into APC)
     #[schemars(with = "PaymentMethodRequest")]
     payment_method: PaymentMethodParams,
@@ -640,7 +667,7 @@ impl TapMcpServer {
     #[tool(
         description = "Execute a payment checkout with TAP (Trusted Agent Protocol) authentication"
     )]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %params.0.consumer_id))]
+    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
     async fn checkout_with_tap(
         &self,
         params: Parameters<CheckoutRequest>,
@@ -676,7 +703,7 @@ impl TapMcpServer {
     #[tool(
         description = "Browse merchant catalog with TAP (Trusted Agent Protocol) authentication"
     )]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %params.0.consumer_id))]
+    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
     async fn browse_merchant(
         &self,
         params: Parameters<BrowseRequest>,
@@ -708,7 +735,7 @@ impl TapMcpServer {
 
     /// Retrieve product catalog from merchant
     #[tool(description = "Get product catalog from merchant with TAP authentication")]
-    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %params.0.consumer_id))]
+    #[instrument(skip(self, params), fields(merchant_url = %params.0.merchant_url, consumer_id = %redact_consumer_id(&params.0.consumer_id)))]
     async fn get_products(
         &self,
         params: Parameters<GetProductsRequest>,
@@ -1079,15 +1106,55 @@ fn initialization_failure(error: &ServerInitializeError) -> Cow<'static, str> {
     fixed.into()
 }
 
+/// What the command line asks the binary to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    /// Serve MCP on stdio.
+    Serve,
+    /// Print the public JWKS of the signing key and exit.
+    PrintJwks,
+}
+
+impl Command {
+    /// Parses the arguments that follow the program name.
+    ///
+    /// The refused argument is not echoed, in case a secret was passed.
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self> {
+        let mut args = args.into_iter();
+        match (args.next(), args.next()) {
+            (None, _) => Ok(Self::Serve),
+            (Some(argument), None) if argument == "--print-jwks" => Ok(Self::PrintJwks),
+            _ => bail!("unsupported argument: the only one accepted is a single --print-jwks"),
+        }
+    }
+}
+
+/// Writes the public JWKS of the configured signing key to stdout as one line.
+fn print_jwks() -> Result<()> {
+    let config = Config::from_env().context("Failed to load configuration")?;
+    let signer = TapSigner::from_key(config.signing_key, &config.agent_id, &config.agent_directory);
+    let jwks =
+        serde_json::to_string(&signer.generate_jwks()).context("Failed to encode the JWKS")?;
+    writeln!(io::stdout().lock(), "{jwks}").context("Failed to write the JWKS")
+}
+
 /// Main entry point for TAP-MCP server.
 ///
-/// Initializes logging, loads configuration, creates TAP signer,
+/// Either prints the JWKS, or initializes logging, loads configuration, creates TAP signer,
 /// sets up MCP server with tools, and runs with graceful shutdown.
 ///
 /// # Errors
 ///
 /// Returns error if initialization, configuration, or server execution fails.
 fn main() -> Result<()> {
+    match Command::parse(env::args_os().skip(1))? {
+        Command::Serve => serve(),
+        Command::PrintJwks => print_jwks(),
+    }
+}
+
+/// Runs the MCP server on its own runtime.
+fn serve() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1169,12 +1236,24 @@ mod tests {
         assert!(Config::validate_agent_id("agent-123").is_ok());
         assert!(Config::validate_agent_id("my_agent").is_ok());
         assert!(Config::validate_agent_id("a").is_ok());
+        assert!(Config::validate_agent_id(&"a".repeat(64)).is_ok());
 
         // Invalid IDs
         assert!(Config::validate_agent_id("").is_err());
         assert!(Config::validate_agent_id(&"a".repeat(65)).is_err());
         assert!(Config::validate_agent_id("agent@123").is_err());
         assert!(Config::validate_agent_id("agent 123").is_err());
+    }
+
+    #[test]
+    fn test_command_parse() {
+        let parse = |args: &[&str]| Command::parse(args.iter().map(OsString::from));
+        assert_eq!(parse(&[]).unwrap(), Command::Serve);
+        assert_eq!(parse(&["--print-jwks"]).unwrap(), Command::PrintJwks);
+        for args in [&["--print-jwk"][..], &["--print-jwks", "--print-jwks"], &["secret-value"]] {
+            let error = parse(args).unwrap_err().to_string();
+            assert!(!error.contains("secret-value"), "{error}");
+        }
     }
 
     #[test]
@@ -1386,7 +1465,7 @@ mod tests {
             error: rmcp::transport::DynamicTransportError::from_parts(
                 "stdio",
                 std::any::TypeId::of::<()>(),
-                Box::new(std::io::Error::other("broken pipe")),
+                Box::new(io::Error::other("broken pipe")),
             ),
             context: "sending initialize response".into(),
         };

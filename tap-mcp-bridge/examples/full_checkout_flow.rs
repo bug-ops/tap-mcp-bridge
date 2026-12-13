@@ -24,6 +24,7 @@ use tap_mcp_bridge::{
     mcp::{
         cart::{AddToCartParams, GetCartParams, UpdateCartItemParams},
         context::ConsumerContext,
+        ids::{CartId, ItemId, OrderId, ProductId, VariantId},
         models::Address,
         orders::CreateOrderParams,
         payment::{PaymentMethodParams, ProcessPaymentParams},
@@ -102,7 +103,7 @@ async fn main() -> Result<()> {
     let _product_params = GetProductParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        product_id: "prod-laptop-15".to_owned(),
+        product_id: ProductId::new("prod-laptop-15")?,
         context: ConsumerContext {
             country_code: country_code.to_owned(),
             zip: zip.to_owned(),
@@ -126,8 +127,8 @@ async fn main() -> Result<()> {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
         cart_id: None, // None creates a new cart
-        product_id: "prod-laptop-15".to_owned(),
-        variant_id: Some("var-16gb-512gb".to_owned()),
+        product_id: ProductId::new("prod-laptop-15")?,
+        variant_id: Some(VariantId::new("var-16gb-512gb")?),
         quantity: 1,
     };
 
@@ -150,8 +151,8 @@ async fn main() -> Result<()> {
     let _add_accessory_params = AddToCartParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        cart_id: Some(cart_id.to_owned()),
-        product_id: "prod-mouse-wireless".to_owned(),
+        cart_id: Some(CartId::new(cart_id)?),
+        product_id: ProductId::new("prod-mouse-wireless")?,
         variant_id: None,
         quantity: 2,
     };
@@ -169,8 +170,8 @@ async fn main() -> Result<()> {
     let _update_params = UpdateCartItemParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        cart_id: cart_id.to_owned(),
-        item_id: "item-mouse-001".to_owned(),
+        cart_id: CartId::new(cart_id)?,
+        item_id: ItemId::new("item-mouse-001")?,
         quantity: 3, // Changed from 2 to 3
     };
 
@@ -187,7 +188,7 @@ async fn main() -> Result<()> {
     let _get_cart_params = GetCartParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        cart_id: cart_id.to_owned(),
+        cart_id: CartId::new(cart_id)?,
         context: ConsumerContext {
             country_code: country_code.to_owned(),
             zip: zip.to_owned(),
@@ -233,7 +234,7 @@ async fn main() -> Result<()> {
     let _create_order_params = CreateOrderParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        cart_id: cart_id.to_owned(),
+        cart_id: CartId::new(cart_id)?,
         shipping_address,
         billing_address: Some(billing_address),
         delivery_option: Some("express".to_owned()),
@@ -268,7 +269,7 @@ async fn main() -> Result<()> {
     let _payment_params = ProcessPaymentParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        order_id: order_id.to_owned(),
+        order_id: OrderId::new(order_id)?,
         payment_method,
         merchant_public_key_pem: MERCHANT_PUBLIC_KEY_PEM.to_owned(),
     };

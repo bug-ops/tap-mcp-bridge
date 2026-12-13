@@ -105,3 +105,47 @@ fn test_trace_logging_leaves_no_payment_data_in_stderr() {
         assert!(!logs.contains(secret), "{secret} was logged: {logs}");
     }
 }
+
+#[test]
+fn test_server_tool_spans_redact_the_consumer_id() {
+    const CONSUMER: &str = "cust-1a2b3c4d5e6f";
+    let mut child = server_command()
+        .env("LOG_FORMAT", "pretty")
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let arguments = json!({"merchant_url": "https://merchant.invalid", "consumer_id": CONSUMER,
+        "intent": "buy", "country_code": "US", "zip": "94025", "ip_address": "192.0.2.7",
+        "user_agent": "a/1", "platform": "macOS"});
+    let mut messages = vec![
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params":
+            {"protocolVersion": "2025-06-18", "capabilities": {},
+             "clientInfo": {"name": "spans", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ];
+    let tools = ["checkout_with_tap", "browse_merchant", "get_products"];
+    messages.extend((2..).zip(tools).map(|(id, name)| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}})
+    }));
+    for message in &messages {
+        writeln!(stdin, "{message}").expect("write");
+    }
+
+    // One reply per request; the notification gets none.
+    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let replies = stdout.lines().take(tools.len() + 1).count();
+    assert_eq!(replies, tools.len() + 1);
+
+    drop(stdin);
+    let output = child.wait_with_output().expect("server exit");
+    let logs = String::from_utf8_lossy(&output.stderr);
+    for tool in tools {
+        assert!(logs.contains(tool), "{tool} was not logged: {logs}");
+    }
+    assert!(!logs.contains(CONSUMER), "{logs}");
+}

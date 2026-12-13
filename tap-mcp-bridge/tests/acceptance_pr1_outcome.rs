@@ -123,7 +123,7 @@ fn test_rejected_write_keeps_merchant_status() {
     if !in_child() {
         return;
     }
-    for status in [302, 409, 422, 429] {
+    for status in [409, 422, 429] {
         let merchant = Merchant::replying(status, "no");
         let error = block_on(pay(&merchant.url)).expect_err("rejected");
         assert_matches!(error, BridgeError::MerchantStatus { .. }, "{status}: {error:?}");

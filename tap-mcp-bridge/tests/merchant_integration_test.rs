@@ -4,10 +4,13 @@
 
 use std::assert_matches;
 
-use tap_mcp_bridge::merchant::{
-    ConfigurableEndpointResolver, ConfigurableFieldMapper, DefaultMerchant, EndpointConfig,
-    EndpointResolver, FieldMapper, FieldMappingConfig, MerchantApi, PaginationStyle,
-    traits::ProductQueryParams,
+use tap_mcp_bridge::{
+    mcp::ids::{CartId, ItemId, OrderId, ProductId},
+    merchant::{
+        ConfigurableEndpointResolver, ConfigurableFieldMapper, DefaultMerchant, EndpointConfig,
+        EndpointResolver, FieldMapper, FieldMappingConfig, MerchantApi, MerchantConfig,
+        PaginationStyle,
+    },
 };
 
 #[test]
@@ -49,15 +52,23 @@ fn test_full_merchant_configuration_flow() {
 
     // Verify endpoint resolution
     let resolver = merchant.endpoint_resolver();
-    let params = ProductQueryParams::default();
-    assert_eq!(resolver.products_endpoint(&params), "/catalog");
-    assert_eq!(resolver.product_endpoint("prod-123"), "/catalog/prod-123");
-    assert_eq!(resolver.cart_endpoint("cart-456"), "/basket");
-    assert_eq!(resolver.add_to_cart_endpoint(), "/basket/add");
-    assert_eq!(resolver.update_cart_item_endpoint("item-789"), "/basket/items/item-789");
-    assert_eq!(resolver.create_order_endpoint(), "/purchases");
-    assert_eq!(resolver.order_endpoint("order-111"), "/purchases/order-111");
-    assert_eq!(resolver.checkout_endpoint(), "/payment");
+    assert_eq!(resolver.products_endpoint(), "/api/v2/catalog");
+    assert_eq!(
+        resolver.product_endpoint(&ProductId::new("prod-123").unwrap()),
+        "/api/v2/catalog/prod-123"
+    );
+    assert_eq!(resolver.cart_endpoint(&CartId::new("cart-456").unwrap()), "/api/v2/basket");
+    assert_eq!(resolver.add_to_cart_endpoint(), "/api/v2/basket/add");
+    assert_eq!(
+        resolver.update_cart_item_endpoint(&ItemId::new("item-789").unwrap()),
+        "/api/v2/basket/items/item-789"
+    );
+    assert_eq!(resolver.create_order_endpoint(), "/api/v2/purchases");
+    assert_eq!(
+        resolver.order_endpoint(&OrderId::new("order-111").unwrap()),
+        "/api/v2/purchases/order-111"
+    );
+    assert_eq!(resolver.checkout_endpoint(), "/api/v2/payment");
 
     // Verify field mapping
     let mapper = merchant.field_mapper();
@@ -86,8 +97,7 @@ fn test_merchant_with_minimal_configuration() {
 
     // Verify default endpoints
     let resolver = merchant.endpoint_resolver();
-    let params = ProductQueryParams::default();
-    assert_eq!(resolver.products_endpoint(&params), "/products");
+    assert_eq!(resolver.products_endpoint(), "/products");
     assert_eq!(resolver.checkout_endpoint(), "/checkout");
 
     // Verify identity field mapping
@@ -99,6 +109,7 @@ fn test_merchant_with_minimal_configuration() {
 #[test]
 fn test_merchant_endpoint_resolver_integration() {
     let config = EndpointConfig {
+        catalog: None,
         products: Some("/api/items".to_owned()),
         product: Some("/api/items/{id}/details".to_owned()),
         cart: Some("/api/shopping-cart".to_owned()),
@@ -109,24 +120,32 @@ fn test_merchant_endpoint_resolver_integration() {
         checkout: Some("/api/checkout/process".to_owned()),
     };
 
-    let resolver = ConfigurableEndpointResolver::new(&config);
+    let resolver = ConfigurableEndpointResolver::new(&MerchantConfig {
+        endpoints: config,
+        ..MerchantConfig::default()
+    });
 
     // Test all endpoints with various IDs
-    let params = ProductQueryParams::default();
-    assert_eq!(resolver.products_endpoint(&params), "/api/items");
-    assert_eq!(resolver.product_endpoint("sku-abc-123"), "/api/items/sku-abc-123/details");
-    assert_eq!(resolver.cart_endpoint("cart-xyz"), "/api/shopping-cart");
+    assert_eq!(resolver.products_endpoint(), "/api/items");
+    assert_eq!(
+        resolver.product_endpoint(&ProductId::new("sku-abc-123").unwrap()),
+        "/api/items/sku-abc-123/details"
+    );
+    assert_eq!(resolver.cart_endpoint(&CartId::new("cart-xyz").unwrap()), "/api/shopping-cart");
     assert_eq!(resolver.add_to_cart_endpoint(), "/api/shopping-cart/items");
     assert_eq!(
-        resolver.update_cart_item_endpoint("item-456"),
+        resolver.update_cart_item_endpoint(&ItemId::new("item-456").unwrap()),
         "/api/shopping-cart/items/item-456"
     );
     assert_eq!(
-        resolver.remove_cart_item_endpoint("item-789"),
+        resolver.remove_cart_item_endpoint(&ItemId::new("item-789").unwrap()),
         "/api/shopping-cart/items/item-789"
     );
     assert_eq!(resolver.create_order_endpoint(), "/api/orders");
-    assert_eq!(resolver.order_endpoint("order-999"), "/api/orders/order-999");
+    assert_eq!(
+        resolver.order_endpoint(&OrderId::new("order-999").unwrap()),
+        "/api/orders/order-999"
+    );
     assert_eq!(resolver.checkout_endpoint(), "/api/checkout/process");
 }
 
@@ -165,24 +184,6 @@ fn test_merchant_field_mapper_integration() {
     assert_eq!(mapper.map_response_field("unknown"), "unknown");
 
     assert!(mapper.has_custom_mappings());
-}
-
-#[test]
-fn test_merchant_with_product_query_params() {
-    let merchant = DefaultMerchant::new();
-    let resolver = merchant.endpoint_resolver();
-
-    let params = ProductQueryParams {
-        consumer_id: "user-123".to_owned(),
-        category: Some("electronics".to_owned()),
-        search: Some("laptop".to_owned()),
-        page: Some(2),
-        per_page: Some(50),
-    };
-
-    // Endpoint resolver should handle params (even if not used in default implementation)
-    let endpoint = resolver.products_endpoint(&params);
-    assert_ne!(endpoint, "");
 }
 
 #[test]
@@ -323,7 +324,6 @@ fn test_multiple_merchants_isolation() {
     assert_eq!(merchant1.config().name, "Merchant 1");
     assert_eq!(merchant2.config().name, "Merchant 2");
 
-    let params = ProductQueryParams::default();
-    assert_eq!(merchant1.endpoint_resolver().products_endpoint(&params), "/catalog1");
-    assert_eq!(merchant2.endpoint_resolver().products_endpoint(&params), "/catalog2");
+    assert_eq!(merchant1.endpoint_resolver().products_endpoint(), "/catalog1");
+    assert_eq!(merchant2.endpoint_resolver().products_endpoint(), "/catalog2");
 }

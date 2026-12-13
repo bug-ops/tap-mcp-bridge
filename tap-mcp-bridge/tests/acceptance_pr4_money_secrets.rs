@@ -87,10 +87,10 @@ fn test_response_amounts_carry_the_currency_of_the_response() {
                         "period_start": time, "period_end": time}],
     }))
     .expect("preview");
-    assert_money(&preview.credit_amount, Decimal::new(100, 2), "CHF");
-    assert_money(&preview.charge_amount, Decimal::new(350, 2), "CHF");
-    assert_money(&preview.net_amount, Decimal::new(250, 2), "CHF");
-    assert_money(&preview.line_items[0].amount, Decimal::new(-100, 2), "CHF");
+    assert_money(&preview.money(preview.credit_amount), Decimal::new(100, 2), "CHF");
+    assert_money(&preview.money(preview.charge_amount), Decimal::new(350, 2), "CHF");
+    assert_money(&preview.money(preview.net_amount), Decimal::new(250, 2), "CHF");
+    assert_money(&preview.money(preview.line_items[0].amount), Decimal::new(-100, 2), "CHF");
 
     let usage: UsageSummary = serde_json::from_value(json!({
         "subscription_id": "sub-1", "period_start": time, "period_end": time,
@@ -99,8 +99,8 @@ fn test_response_amounts_carry_the_currency_of_the_response() {
         "estimated_charges": "0.70", "currency": "GBP",
     }))
     .expect("usage");
-    assert_money(&usage.estimated_charges, Decimal::new(70, 2), "GBP");
-    assert_money(&usage.metrics[0].charges, Decimal::new(40, 2), "GBP");
+    assert_money(&usage.money(usage.estimated_charges), Decimal::new(70, 2), "GBP");
+    assert_money(&usage.money(usage.metrics[0].charges), Decimal::new(40, 2), "GBP");
 }
 
 #[test]
@@ -144,57 +144,6 @@ fn test_plan_minimum_price_overflow_is_an_error() {
     let pricing = json!({"type": "per_seat", "price_per_seat": Decimal::MAX.to_string(),
                          "minimum_seats": 2, "maximum_seats": null, "volume_discounts": []});
     assert_matches!(plan_with(&pricing).minimum_price(), Err(BridgeError::InvalidInput(_)));
-}
-
-fn assert_mixed_currencies_are_not_serialized<T: serde::Serialize>(value: &T, field: &str) {
-    let error = serde_json::to_value(value).expect_err(field).to_string();
-    assert!(error.contains("currency mismatch"), "{field}: {error}");
-}
-
-#[test]
-fn test_preview_with_mixed_currencies_is_not_serialized() {
-    let time = "2026-01-15T00:00:00Z";
-    let preview: ProrationPreview = serde_json::from_value(json!({
-        "credit_amount": "1.00", "charge_amount": "3.50", "net_amount": "2.50",
-        "effective_date": time, "currency": "CHF",
-        "line_items": [{"description": "d", "amount": "-1.00", "quantity": 1,
-                        "period_start": time, "period_end": time}],
-    }))
-    .expect("preview");
-    serde_json::to_value(&preview).expect("one currency");
-
-    let mut mixed = preview.clone();
-    mixed.credit_amount = money(100, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "credit_amount");
-    let mut mixed = preview.clone();
-    mixed.charge_amount = money(350, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "charge_amount");
-    let mut mixed = preview.clone();
-    mixed.net_amount = money(250, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "net_amount");
-    let mut mixed = preview;
-    mixed.line_items[0].amount = money(-100, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "line item");
-}
-
-#[test]
-fn test_usage_summary_with_mixed_currencies_is_not_serialized() {
-    let time = "2026-01-15T00:00:00Z";
-    let usage: UsageSummary = serde_json::from_value(json!({
-        "subscription_id": "sub-1", "period_start": time, "period_end": time,
-        "metrics": [{"metric_id": "m", "metric_name": "M", "current_usage": 5, "included": 1,
-                     "overage": 4, "charges": "0.40"}],
-        "estimated_charges": "0.70", "currency": "GBP",
-    }))
-    .expect("usage");
-    serde_json::to_value(&usage).expect("one currency");
-
-    let mut mixed = usage.clone();
-    mixed.estimated_charges = money(70, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "estimated_charges");
-    let mut mixed = usage;
-    mixed.metrics[0].charges = money(40, "USD");
-    assert_mixed_currencies_are_not_serialized(&mixed, "metric charges");
 }
 
 // #358

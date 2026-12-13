@@ -306,17 +306,6 @@ impl Money {
         (self.amount, self.currency)
     }
 
-    /// Returns the amount of a value that must be in `currency`.
-    pub(crate) fn amount_in(&self, currency: &CurrencyCode) -> crate::error::Result<Decimal> {
-        if self.currency != *currency {
-            return Err(BridgeError::CurrencyMismatch {
-                left: currency.clone(),
-                right: self.currency.clone(),
-            });
-        }
-        Ok(self.amount)
-    }
-
     fn combine(
         self,
         other: Self,

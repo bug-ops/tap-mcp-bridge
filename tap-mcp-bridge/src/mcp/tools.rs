@@ -8,9 +8,10 @@ use crate::{
     mcp::{
         context::ConsumerContext,
         http::{HttpMethod, TapPayload, TapRequest, execute_tap_request_discarding_body},
+        merchant_io,
     },
     merchant::MerchantApi,
-    security::{LoopbackPolicy, is_named_loopback},
+    security::{LoopbackPolicy, is_named_loopback, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -97,7 +98,7 @@ pub struct BrowseResult {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "checkout"))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "checkout"))]
 pub async fn checkout_with_tap<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -105,10 +106,11 @@ pub async fn checkout_with_tap<M: MerchantApi>(
 ) -> Result<CheckoutResult> {
     info!(method = "POST", "executing TAP checkout");
 
-    let path = super::http::build_url_with_query("/checkout", &[
-        ("consumer_id", &params.consumer_id),
-        ("intent", &params.intent),
-    ])?;
+    let path = merchant_io::query_path(
+        merchant.field_mapper(),
+        &merchant.endpoint_resolver().checkout_endpoint(),
+        &[("consumer_id", &params.consumer_id), ("intent", &params.intent)],
+    )?;
 
     execute_tap_request_discarding_body(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -167,7 +169,7 @@ pub async fn checkout_with_tap<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "browse"))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), interaction_type = "browse"))]
 pub async fn browse_merchant<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -175,8 +177,11 @@ pub async fn browse_merchant<M: MerchantApi>(
 ) -> Result<BrowseResult> {
     info!(method = "GET", "browsing merchant catalog");
 
-    let path =
-        super::http::build_url_with_query("/catalog", &[("consumer_id", &params.consumer_id)])?;
+    let path = merchant_io::query_path(
+        merchant.field_mapper(),
+        &merchant.endpoint_resolver().catalog_endpoint(),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     execute_tap_request_discarding_body(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -214,36 +219,6 @@ pub(crate) fn validate_consumer_id(consumer_id: &str) -> Result<()> {
             "consumer_id must contain only alphanumeric characters, hyphens, and underscores"
                 .into(),
         ));
-    }
-
-    Ok(())
-}
-
-/// Validates a caller-supplied identifier that will be embedded as a URL
-/// path segment (`item_id`, `order_id`, `product_id`, `subscription_id`,
-/// `plan_id`).
-///
-/// Without validation, ids containing `..`, `/`, or other reserved characters
-/// cause the wire path produced by `reqwest`/`url::Url` to diverge from the
-/// signed RFC 9421 `@path` value: strict merchants reject the signature, and
-/// loose merchants execute the request against an attacker-chosen endpoint.
-/// The allowlist (ASCII alphanumeric, `-`, `_`, max 64 chars) matches
-/// [`validate_consumer_id`] and the typed `SubscriptionId`/`PlanId`
-/// constructors, so any value that survives validation is unambiguous as a
-/// single path segment.
-pub(crate) fn validate_path_id(id: &str, field: &str) -> Result<()> {
-    if id.is_empty() {
-        return Err(BridgeError::InvalidInput(format!("{field} cannot be empty")));
-    }
-
-    if id.len() > 64 {
-        return Err(BridgeError::InvalidInput(format!("{field} must be 64 characters or less")));
-    }
-
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(BridgeError::InvalidInput(format!(
-            "{field} must contain only alphanumeric characters, hyphens, and underscores"
-        )));
     }
 
     Ok(())
@@ -491,49 +466,5 @@ mod tests {
         assert!(validate_consumer_id("abc123").is_ok());
         assert!(validate_consumer_id("ABC123").is_ok());
         assert!(validate_consumer_id("123456").is_ok());
-    }
-
-    // validate_path_id
-
-    #[test]
-    fn test_validate_path_id_accepts_allowlist() {
-        assert!(validate_path_id("item-123", "item_id").is_ok());
-        assert!(validate_path_id("sub_456", "subscription_id").is_ok());
-        assert!(validate_path_id("ABC123_abc-def", "plan_id").is_ok());
-    }
-
-    #[test]
-    fn test_validate_path_id_rejects_traversal_segments() {
-        let err = validate_path_id("../../admin", "item_id").unwrap_err();
-        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("item_id"));
-        assert!(validate_path_id("..", "order_id").is_err());
-        assert!(validate_path_id(".", "order_id").is_err());
-    }
-
-    #[test]
-    fn test_validate_path_id_rejects_separators_and_query() {
-        assert!(validate_path_id("foo/bar", "item_id").is_err());
-        assert!(validate_path_id("foo?x=1", "item_id").is_err());
-        assert!(validate_path_id("foo#frag", "item_id").is_err());
-        assert!(validate_path_id("foo bar", "item_id").is_err());
-        assert!(validate_path_id("foo%2Fbar", "item_id").is_err());
-        assert!(validate_path_id("foo\nbar", "item_id").is_err());
-        assert!(validate_path_id("foo\0bar", "item_id").is_err());
-    }
-
-    #[test]
-    fn test_validate_path_id_empty() {
-        let err = validate_path_id("", "subscription_id").unwrap_err();
-        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("subscription_id"));
-    }
-
-    #[test]
-    fn test_validate_path_id_length_boundary() {
-        let exactly_64 = "a".repeat(64);
-        assert!(validate_path_id(&exactly_64, "plan_id").is_ok());
-
-        let too_long = "a".repeat(65);
-        let err = validate_path_id(&too_long, "plan_id").unwrap_err();
-        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("64"));
     }
 }

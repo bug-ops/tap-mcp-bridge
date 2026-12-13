@@ -82,12 +82,15 @@ All log entries include contextual fields for better debugging:
 |-------|-------------|---------|
 | `tool` | MCP tool name | `checkout_with_tap` |
 | `merchant_url` | Merchant endpoint | `https://merchant.example.com` |
-| `consumer_id` | Consumer identifier | `user-123` |
+| `consumer_id` | Consumer identifier, redacted | `****-123` |
+| `path` | Request path, without the query | `/products` |
 | `interaction_type` | TAP interaction type | `checkout`, `browse` |
 | `method` | HTTP method | `POST`, `GET` |
 | `status` | Operation status | `completed`, `failed` |
 | `error` | Error message (if applicable) | `Signature generation failed` |
 | `nonce` | Request nonce | `550e8400-e29b-41d4-a716-446655440000` |
+
+Spans keep consumer identifiers redacted and leave out query strings. Network errors, including those in retry warnings, do not name the URL. When a merchant's error response echoes values of 4 or more characters from your request body, the error message masks them.
 
 ### Instrumentation
 
@@ -96,7 +99,7 @@ The codebase uses `#[instrument]` macros for automatic span tracking:
 ```rust
 #[instrument(skip(signer, merchant, params), fields(
     merchant_url = %params.merchant_url,
-    consumer_id = %params.consumer_id,
+    consumer_id = redact_consumer_id(&params.consumer_id).as_str(),
     interaction_type = "checkout"
 ))]
 pub async fn checkout_with_tap(
@@ -176,7 +179,7 @@ All operations are automatically wrapped in spans with timing information:
   "span": {
     "name": "checkout_with_tap",
     "merchant_url": "https://merchant.example.com",
-    "consumer_id": "user-123",
+    "consumer_id": "****-123",
     "interaction_type": "checkout"
   }
 }
@@ -263,7 +266,7 @@ JSON logs are designed for ingestion into log aggregation systems:
   "level": "INFO",
   "message": "executing TAP checkout",
   "merchant_url": "https://merchant.example.com",
-  "consumer_id": "user-123",
+  "consumer_id": "****-123",
   "interaction_type": "checkout",
   "service": "tap-mcp-server",
   "version": "0.1.0"

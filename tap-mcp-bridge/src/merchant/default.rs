@@ -9,7 +9,7 @@ use crate::{
     mcp::models,
     merchant::{
         ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver, FieldMapper,
-        MerchantApi, MerchantAuth, MerchantConfig, config::AuthSource,
+        MerchantApi, MerchantAuth, MerchantConfig, PaginationStyle, config::AuthSource,
     },
 };
 
@@ -77,7 +77,7 @@ impl DefaultMerchant {
     }
 
     fn from_validated(config: MerchantConfig) -> Self {
-        let endpoint_resolver = ConfigurableEndpointResolver::new(&config.endpoints);
+        let endpoint_resolver = ConfigurableEndpointResolver::new(&config);
         let field_mapper = ConfigurableFieldMapper::new(&config.field_mappings);
         let auth = config.auth.as_ref().map(AuthSource::from);
         Self { config, auth, endpoint_resolver, field_mapper }
@@ -115,6 +115,10 @@ impl MerchantApi for DefaultMerchant {
     fn auth_config(&self) -> Option<MerchantAuth<'_>> {
         let source = self.auth.as_ref()?;
         Some(MerchantAuth::new(source, &self.config.base_url))
+    }
+
+    fn pagination(&self) -> PaginationStyle {
+        self.config.pagination
     }
 
     // Conversion is identity for default merchant
@@ -293,7 +297,7 @@ mod tests {
 
     #[test]
     fn test_default_merchant_with_custom_endpoints() {
-        use crate::merchant::traits::ProductQueryParams;
+        use crate::mcp::ids::ProductId;
 
         let toml = r#"
             name = "Custom Endpoints Merchant"
@@ -307,9 +311,11 @@ mod tests {
         let merchant = DefaultMerchant::from_toml(toml).unwrap();
         let resolver = merchant.endpoint_resolver();
 
-        let params = ProductQueryParams::default();
-        assert_eq!(resolver.products_endpoint(&params), "/catalog");
-        assert_eq!(resolver.product_endpoint("sku-123"), "/catalog/sku-123");
+        assert_eq!(resolver.products_endpoint(), "/catalog");
+        assert_eq!(
+            resolver.product_endpoint(&ProductId::new("sku-123").unwrap()),
+            "/catalog/sku-123"
+        );
     }
 
     #[test]
@@ -371,13 +377,6 @@ mod tests {
 
         assert_eq!(merchant.config().name, "Test Config");
         assert_eq!(merchant.config().base_url, "https://test.com");
-    }
-
-    #[test]
-    fn test_default_merchant_no_transformers() {
-        let merchant = DefaultMerchant::new();
-        assert!(merchant.request_transformer().is_none());
-        assert!(merchant.response_transformer().is_none());
     }
 
     #[test]
@@ -467,7 +466,7 @@ mod tests {
             pagination = "page_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_page).unwrap();
-        assert_matches!(merchant.config().pagination, crate::merchant::PaginationStyle::PageBased);
+        assert_matches!(merchant.config().pagination, PaginationStyle::PageBased);
 
         let toml_offset = r#"
             name = "Test"
@@ -475,10 +474,7 @@ mod tests {
             pagination = "offset_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_offset).unwrap();
-        assert_matches!(
-            merchant.config().pagination,
-            crate::merchant::PaginationStyle::OffsetBased
-        );
+        assert_matches!(merchant.config().pagination, PaginationStyle::OffsetBased);
 
         let toml_cursor = r#"
             name = "Test"
@@ -486,9 +482,6 @@ mod tests {
             pagination = "cursor_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_cursor).unwrap();
-        assert_matches!(
-            merchant.config().pagination,
-            crate::merchant::PaginationStyle::CursorBased
-        );
+        assert_matches!(merchant.config().pagination, PaginationStyle::CursorBased);
     }
 }

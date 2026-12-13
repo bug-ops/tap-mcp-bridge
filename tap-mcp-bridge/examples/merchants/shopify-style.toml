@@ -15,23 +15,21 @@ products = "/products.json"
 product = "/products/{id}.json"
 cart = "/checkouts"
 add_to_cart = "/checkouts"
-cart_item = "/checkouts/{id}/line_items"
+cart_item = "/checkouts/line_items/{id}"
 orders = "/orders.json"
 order = "/orders/{id}.json"
-checkout = "/checkouts/{id}/complete"
+checkout = "/checkouts/complete"
 
 [field_mappings.request]
 consumer_id = "customer_id"
-product_id = "variant_id"
 cart_id = "checkout_token"
 quantity = "quantity"
 
 [field_mappings.response]
 customer_id = "consumer_id"
-variant_id = "product_id"
 checkout_token = "cart_id"
 line_items = "items"
-total_price = "total"
+# Renames apply at every depth: mapping `total_price` would also rename it in order items.
 subtotal_price = "subtotal"
 total_tax = "tax"
 created_at = "created_at"
