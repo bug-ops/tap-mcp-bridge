@@ -595,9 +595,9 @@ mod tests {
         assert_timestamps_rejected_without_using_cache(now + 30, now + 10);
     }
 
-    fn verify_expiring_at(expires: u64) -> Result<()> {
+    fn verify_signed_with(created: u64, expires: u64) -> Result<()> {
         let signing_key = SigningKey::from_bytes(&[3u8; 32]);
-        let (signature, input) = sign_with_timestamps(&signing_key, expires - 60, expires);
+        let (signature, input) = sign_with_timestamps(&signing_key, created, expires);
         TapVerifier::new(1).verify_request(
             "POST",
             "merchant.com",
@@ -607,6 +607,17 @@ mod tests {
             &input,
             &signing_key.verifying_key(),
         )
+    }
+
+    fn verify_expiring_at(expires: u64) -> Result<()> {
+        verify_signed_with(expires - 60, expires)
+    }
+
+    #[test]
+    fn test_signature_created_ahead_within_skew_is_accepted() {
+        let created = unix_now() + 30;
+
+        assert_matches!(verify_signed_with(created, created + 60), Ok(()));
     }
 
     #[test]
