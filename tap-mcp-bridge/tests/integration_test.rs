@@ -3,6 +3,7 @@
 //! Tests end-to-end flow from signature generation to HTTP request.
 
 use std::{
+    assert_matches,
     io::{Read, Write},
     net::TcpListener,
     process::Command,
@@ -205,7 +206,7 @@ fn test_checkout_and_browse_ignore_unusable_success_bodies() {
             quantity: 1,
         };
         let error = runtime.block_on(add_to_cart(&signer, params)).expect_err("unreadable");
-        assert!(matches!(error, BridgeError::AcceptedResponseUnreadable), "{error:?}");
+        assert_matches!(error, BridgeError::AcceptedResponseUnreadable, "{error:?}");
         assert!(error.to_string().contains("do not retry"), "{error}");
         assert!(!error.to_string().contains("USDC"), "{error}");
     }
@@ -262,7 +263,7 @@ fn test_parse_errors_do_not_quote_an_echoed_credential() {
     });
 
     for error in errors {
-        assert!(matches!(error, BridgeError::MerchantError(_)), "{error:?}");
+        assert_matches!(error, BridgeError::MerchantError(_), "{error:?}");
         assert!(!format!("{error} {error:?}").contains(SECRET), "{error:?}");
     }
 }

@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation no longer claims a Prometheus metrics endpoint (#238)
 - `checkout_with_tap` and `browse_merchant` no longer fail on a 2xx with a truncated or oversized body (#245)
 - Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240)
-- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at `RUST_LOG=debug` or `trace`
+- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at any `RUST_LOG` level; `rmcp` logs are capped at `warn`
 - Parse errors for successful merchant responses no longer quote response values
 - `rmcp` is held at 3.12 so that `tools/call` with `"arguments": null` keeps working
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)

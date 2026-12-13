@@ -62,7 +62,12 @@ fn test_trace_logging_leaves_no_payment_data_in_stderr() {
         }
         if method == "initialize" {
             let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-            writeln!(stdin, "{initialized}").expect("write");
+            // A call without `id` is a notification, which rmcp logs whole.
+            let unanswered = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {
+                "name": "process_payment",
+                "arguments": {"payment_method": {"type": "card",
+                    "card_number": "4111111111111111", "cvv": "7391"}}}});
+            writeln!(stdin, "{initialized}\n{unanswered}").expect("write");
         }
     };
 
@@ -80,8 +85,12 @@ fn test_trace_logging_leaves_no_payment_data_in_stderr() {
                "account_holder_name": "J"}),
         json!({"type": "digital_wallet", "wallet_type": "apple_pay",
                "wallet_token": "wallet-token-sentinel", "account_holder_name": "J"}),
-        // Rejected while the arguments are parsed.
+        // Rejected while the arguments are parsed; the last three quote a value in the error.
         json!({"type": "card", "card_number": "4111111111111111", "cvv": "7391"}),
+        json!({"type": "card", "card_number": 4_111_111_111_111_111_u64, "expiry_month": "12",
+               "expiry_year": "27", "cvv": "7391", "cardholder_name": "J"}),
+        json!("wallet-token-sentinel"),
+        json!({"type": "99887766554433"}),
     ];
     for (id, payment_method) in (2..).zip(methods) {
         let arguments = json!({"merchant_url": "https://merchant.invalid", "consumer_id": "user-1",

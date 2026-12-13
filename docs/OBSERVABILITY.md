@@ -72,7 +72,7 @@ export RUST_LOG=tap_mcp_server=debug,tap_mcp_bridge=info
 export RUST_LOG=error
 ```
 
-Log targets of the `rmcp` crate are capped at `info`: no `RUST_LOG` value enables their `debug` or `trace` output.
+Log targets of the `rmcp` crate are capped at `warn`: no `RUST_LOG` value enables their `info`, `debug` or `trace` output.
 
 ### Contextual Fields
 
@@ -370,7 +370,7 @@ tap-mcp-server 2>&1 | jq '.span'
 
 ### Debug Logging
 
-For maximum verbosity during troubleshooting (`rmcp` targets stay at `info`):
+For maximum verbosity during troubleshooting (`rmcp` targets stay capped at `warn`):
 
 ```bash
 export LOG_FORMAT=pretty
