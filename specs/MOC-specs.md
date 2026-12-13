@@ -54,6 +54,8 @@ Rust 1.96.
 The wire/transport change of 2026-12-13 updated 012-014, 016 and 017 (closes
 #349, #354, #355, #360, #368; open follow-ups #376-#380).
 RSA-PSS-SHA256 signing (#236, 2026-12-13) updated 009, 012 and 020.
+The merchant auth change of 2026-12-13 updated 014, 015, 018 and 020 (closes
+#350, #351, #352, #353, #356).
 
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged

@@ -7,6 +7,9 @@ name = "ACME Store"
 base_url = "https://api.acme-store.com"
 api_prefix = "/api/v2"
 
+# ACME uses offset-based pagination
+pagination = "offset_based"
+
 [endpoints]
 # Custom catalog endpoints
 products = "/catalog/items"
@@ -41,9 +44,6 @@ unitPrice = "price"
 lineItems = "items"
 purchaseId = "order_id"
 totalAmount = "total"
-
-# ACME uses offset-based pagination
-pagination = "offset_based"
 
 # ACME requires API key authentication
 [auth]

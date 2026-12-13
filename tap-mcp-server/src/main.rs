@@ -17,6 +17,12 @@
 //!     of 2048 to 8192 bits. Generate with `openssl genpkey -algorithm RSA -pkeyopt
 //!     rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER | openssl base64 -A`.
 //! - `RUST_LOG`: Log level (optional, default: "info")
+//! - `TAP_MERCHANT_CONFIGS`: merchant TOML files (optional), separated like `PATH`. A tool call
+//!   uses the file whose `base_url` has the origin of its `merchant_url`, including that file's
+//!   credentials; any other URL is called without credentials. Each file needs its own `base_url`
+//!   origin, otherwise the server does not start.
+//!
+//! All merchant tools share one rate limit of 10 calls per second with a burst of 5.
 //!
 //! # Example
 //!
@@ -35,6 +41,7 @@
     reason = "Transitive dependency version conflicts from rmcp and reqwest"
 )]
 
+mod merchants;
 mod observability;
 
 use std::{env, ffi::OsString, sync::Arc, time::Instant};
@@ -42,6 +49,7 @@ use std::{env, ffi::OsString, sync::Arc, time::Instant};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
+use merchants::MerchantRegistry;
 use observability::{HealthCheck, HealthReport, LogFormat};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -57,6 +65,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use tap_mcp_bridge::{
+    DefaultMerchant,
     mcp::{
         BrowseParams, CheckoutParams, browse_merchant,
         cart::{
@@ -618,6 +627,8 @@ pub struct TapMcpServer {
     start_time: Arc<Instant>,
     /// Agent ID for health reporting
     agent_id: Arc<str>,
+    /// Merchant configurations and the rate limit shared by all merchant tools
+    merchants: Arc<MerchantRegistry>,
 }
 
 impl std::fmt::Debug for TapMcpServer {
@@ -627,6 +638,7 @@ impl std::fmt::Debug for TapMcpServer {
             .field("tool_router", &"[ToolRouter]")
             .field("start_time", &self.start_time)
             .field("agent_id", &self.agent_id)
+            .field("merchants", &self.merchants)
             .finish()
     }
 }
@@ -634,13 +646,22 @@ impl std::fmt::Debug for TapMcpServer {
 #[tool_router]
 impl TapMcpServer {
     /// Creates a new TAP-MCP server with the given signer and agent ID.
-    fn new(signer: TapSigner, agent_id: &str) -> Self {
+    fn new(signer: TapSigner, agent_id: &str, merchants: MerchantRegistry) -> Self {
         Self {
             signer: Arc::new(signer),
             tool_router: Self::tool_router(),
             start_time: Arc::new(Instant::now()),
             agent_id: Arc::from(agent_id),
+            merchants: Arc::new(merchants),
         }
+    }
+
+    /// [`MerchantRegistry::admit`] with the refusal as an MCP error.
+    async fn admit(&self, merchant_url: &str) -> Result<&DefaultMerchant, McpError> {
+        self.merchants
+            .admit(merchant_url)
+            .await
+            .map_err(|e| McpError::invalid_request(e.to_string(), None))
     }
 
     /// Execute a payment checkout with TAP authentication
@@ -663,10 +684,12 @@ impl TapMcpServer {
         };
 
         // Execute checkout
-        let result = checkout_with_tap(&self.signer, checkout_params).await.map_err(|e| {
-            error!(error = %e, "checkout failed");
-            McpError::invalid_request(format!("Checkout failed: {e}"), None)
-        })?;
+        let merchant = self.admit(&checkout_params.merchant_url).await?;
+        let result =
+            checkout_with_tap(&self.signer, merchant, checkout_params).await.map_err(|e| {
+                error!(error = %e, "checkout failed");
+                McpError::invalid_request(format!("Checkout failed: {e}"), None)
+            })?;
 
         info!(status = %result.status, "checkout completed successfully");
 
@@ -696,7 +719,8 @@ impl TapMcpServer {
         };
 
         // Execute browse
-        let result = browse_merchant(&self.signer, browse_params).await.map_err(|e| {
+        let merchant = self.admit(&browse_params.merchant_url).await?;
+        let result = browse_merchant(&self.signer, merchant, browse_params).await.map_err(|e| {
             error!(error = %e, "browse failed");
             McpError::invalid_request(format!("Browse failed: {e}"), None)
         })?;
@@ -729,7 +753,8 @@ impl TapMcpServer {
             per_page: params.0.per_page,
         };
 
-        let catalog = get_products(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let catalog = get_products(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_products failed");
             McpError::invalid_request(format!("get_products failed: {e}"), None)
         })?;
@@ -756,7 +781,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let product = get_product(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let product = get_product(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_product failed");
             McpError::invalid_request(format!("get_product failed: {e}"), None)
         })?;
@@ -785,7 +811,8 @@ impl TapMcpServer {
             quantity: params.0.quantity,
         };
 
-        let cart = add_to_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = add_to_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "add_to_cart failed");
             McpError::invalid_request(format!("add_to_cart failed: {e}"), None)
         })?;
@@ -812,7 +839,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let cart = get_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = get_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_cart failed");
             McpError::invalid_request(format!("get_cart failed: {e}"), None)
         })?;
@@ -840,7 +868,8 @@ impl TapMcpServer {
             quantity: params.0.quantity,
         };
 
-        let cart = update_cart_item(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = update_cart_item(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "update_cart_item failed");
             McpError::invalid_request(format!("update_cart_item failed: {e}"), None)
         })?;
@@ -868,7 +897,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let cart = remove_from_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = remove_from_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "remove_from_cart failed");
             McpError::invalid_request(format!("remove_from_cart failed: {e}"), None)
         })?;
@@ -898,7 +928,8 @@ impl TapMcpServer {
             promo_code: params.0.promo_code,
         };
 
-        let order = create_order(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let order = create_order(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "create_order failed");
             McpError::invalid_request(format!("create_order failed: {e}"), None)
         })?;
@@ -925,7 +956,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let order = get_order(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let order = get_order(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_order failed");
             McpError::invalid_request(format!("get_order failed: {e}"), None)
         })?;
@@ -956,10 +988,13 @@ impl TapMcpServer {
             merchant_public_key_pem: params.0.merchant_public_key_pem,
         };
 
-        let result = process_payment_rate_limited(&self.signer, lib_params).await.map_err(|e| {
-            error!(error = %e, "process_payment failed");
-            McpError::invalid_request(format!("process_payment failed: {e}"), None)
-        })?;
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let result = process_payment_rate_limited(&self.signer, merchant, lib_params)
+            .await
+            .map_err(|e| {
+                error!(error = %e, "process_payment failed");
+                McpError::invalid_request(format!("process_payment failed: {e}"), None)
+            })?;
 
         let json = serde_json::to_string(&result).map_err(|e| {
             McpError::internal_error(format!("payment result serialization failed: {e}"), None)
@@ -1080,12 +1115,15 @@ async fn main() -> Result<()> {
     info!(agent_directory = %config.agent_directory, "Agent Directory");
     info!("Signing key: [REDACTED]");
 
+    let merchants =
+        MerchantRegistry::from_env().context("Failed to load merchant configurations")?;
+
     let signer = TapSigner::from_key(config.signing_key, &config.agent_id, &config.agent_directory);
 
     info!(algorithm = signer.algorithm().as_str(), "TAP signer created successfully");
 
     // Create server with tools
-    let server = TapMcpServer::new(signer, &config.agent_id);
+    let server = TapMcpServer::new(signer, &config.agent_id, merchants);
 
     let tool_names: Vec<String> =
         server.tool_router.list_all().into_iter().map(|t| t.name.into_owned()).collect();
@@ -1276,7 +1314,7 @@ mod tests {
     fn test_get_info_reports_binary_identity() {
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let info = server.get_info().server_info;
         assert_eq!(info.name, env!("CARGO_PKG_NAME"));
@@ -1291,7 +1329,7 @@ mod tests {
         // MCP argument shape. Empty struct must produce `{"type":"object"}`.
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let tools = server.tool_router.list_all();
         let verify = tools.iter().find(|t| t.name == "verify_agent_identity").expect("tool listed");
@@ -1305,7 +1343,7 @@ mod tests {
         // exposed by the library, not just the original three.
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let mut names: Vec<String> =
             server.tool_router.list_all().into_iter().map(|t| t.name.into_owned()).collect();

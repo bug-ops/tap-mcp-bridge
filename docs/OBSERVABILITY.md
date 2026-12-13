@@ -94,13 +94,14 @@ All log entries include contextual fields for better debugging:
 The codebase uses `#[instrument]` macros for automatic span tracking:
 
 ```rust
-#[instrument(skip(signer, params), fields(
+#[instrument(skip(signer, merchant, params), fields(
     merchant_url = %params.merchant_url,
     consumer_id = %params.consumer_id,
     interaction_type = "checkout"
 ))]
 pub async fn checkout_with_tap(
     signer: &TapSigner,
+    merchant: &impl MerchantApi,
     params: CheckoutParams,
 ) -> Result<CheckoutResult> {
     // Function body
@@ -205,6 +206,7 @@ This enables end-to-end request tracing.
 | `TAP_AGENT_DIRECTORY` | (required) | Agent directory URL |
 | `TAP_SIGNING_ALGORITHM` | `ed25519` | Signature algorithm: `ed25519` or `rsa-pss-sha256` |
 | `TAP_SIGNING_KEY` | (required) | Private key. `ed25519`: 64 hex characters. `rsa-pss-sha256`: base64 of an unencrypted PKCS#8 DER RSA key, 2048 to 8192 bits, on one line |
+| `TAP_MERCHANT_CONFIGS` | (none) | Merchant TOML files with credentials, separated like `PATH`. See [Merchant Credentials](../README.md#merchant-credentials) |
 
 ### Development Configuration
 

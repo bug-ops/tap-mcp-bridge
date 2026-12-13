@@ -1,6 +1,6 @@
 # Spec 018 — `security` Subsystem: Rate Limiting and Audit Logging
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the merchant auth changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -61,6 +61,7 @@ logging path for security events.
 | FR-6 | THE SYSTEM SHALL write audit logs to a separate `tracing` target from general application logs, allowing independent filtering | must |
 | FR-7 | WHEN `redact_consumer_id` receives any string THE SYSTEM SHALL mask it, keeping the last 4 characters of a longer identifier and dropping the prefix when keeping it would hide nothing (`abc-1234` becomes `****1234`) | must |
 | FR-8 | WHEN the `process_payment` MCP tool is called THE SYSTEM SHALL apply rate limiting before processing the payment | must |
+| FR-9 | WHEN `tap-mcp-server` receives a call of any of its 11 merchant tools THE SYSTEM SHALL first take a token from one server-wide `RateLimiter` (`RateLimitConfig::default()`), before a merchant is selected, and SHALL reject a limited call without contacting a merchant; `process_payment` also keeps its per-consumer limit | must |
 
 ## 4. Non-Functional Requirements
 
@@ -95,8 +96,6 @@ logging path for security events.
 ## 7. Open Questions
 
 - `[NEEDS CLARIFICATION: should AuditEvent's consumer_id field require pre-redacted input at the type level (e.g. a RedactedConsumerId newtype) rather than relying on callers to remember to call redact_consumer_id? Current FR-3 is a "should", not enforced by the type system.]`
-
-Open gap tracked as an issue: merchant tools other than `process_payment` have no rate limit (#353).
 
 ## 8. See Also
 

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- All MCP tool functions take a `merchant: &impl MerchantApi` argument; `get_products_with` and `get_product_with` are removed (#PR)
+- `DefaultMerchant::with_config` returns `Result` and validates the configuration (#PR)
+- `get_products` reads `per_page` instead of `perPage` from the merchant response (#PR)
+- Merchant credential `env_var` names starting with `TAP_` are rejected (#PR)
 - `Acro::create`, `Apc::create` and `IdToken::create` take `&AgentSigningKey`; `Acro::alg` and `Apc::alg` are `SignatureAlgorithm` (#388)
 - `Jwk` has `key: JwkKey` in place of `kty`/`crv`/`x`, and `alg` is optional; a JWKS with other key types or algorithms no longer deserializes (#388)
 - Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#383)
@@ -28,12 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS` and rate limits merchant tools (#PR)
 - `SignatureAlgorithm` implements `FromStr` (#388)
 - RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#388)
 - Critical path benchmarks and `cargo make mutants` (#246, #249) (#370)
 
 ### Fixed
 
+- Concurrent calls are no longer rate limited while tokens remain (#PR)
+- Merchant configuration errors no longer echo a malformed `env_var` value (#PR)
+- `pagination` in the example merchant TOML files was parsed as a response field mapping (#PR)
 - A non-UTF-8 `TAP_SIGNING_KEY` is no longer echoed in the startup error (#388)
 - Signatures and requests include the merchant base path (#383)
 - `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
@@ -56,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Merchant credentials are attached to every tool request, only to the configured origin; `TAP_ALLOW_LOOPBACK=1` also applies to merchant config validation (#PR)
 - The minimum `aws-lc-rs` version is 1.19 (#388)
 - The replay cache sweep visits only expired nonces (#383)
 - All GitHub Actions are pinned to full commit SHAs (#375)

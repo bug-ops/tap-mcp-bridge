@@ -16,6 +16,7 @@ use crate::{
         },
         models::{Address, Order},
     },
+    merchant::MerchantApi,
     tap::{InteractionType, TapSigner},
 };
 
@@ -73,6 +74,7 @@ struct CreateOrderRequest {
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::{
@@ -85,6 +87,7 @@ struct CreateOrderRequest {
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let shipping_address = Address {
 ///     name: "John Doe".into(),
@@ -106,13 +109,17 @@ struct CreateOrderRequest {
 ///     promo_code: None,
 /// };
 ///
-/// let order = create_order(&signer, params).await?;
+/// let order = create_order(&signer, &merchant, params).await?;
 /// println!("Order ID: {}", order.order_id);
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
-pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Result<Order> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+pub async fn create_order<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: CreateOrderParams,
+) -> Result<Order> {
     info!("creating order");
 
     let billing_address = params
@@ -137,7 +144,7 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -155,6 +162,7 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::{
@@ -167,6 +175,7 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let params = GetOrderParams {
 ///     merchant_url: "https://merchant.com".into(),
@@ -181,13 +190,17 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 ///     },
 /// };
 ///
-/// let order = get_order(&signer, params).await?;
+/// let order = get_order(&signer, &merchant, params).await?;
 /// println!("Order status: {:?}", order.status);
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
-pub async fn get_order(signer: &TapSigner, params: GetOrderParams) -> Result<Order> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+pub async fn get_order<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: GetOrderParams,
+) -> Result<Order> {
     info!("fetching order details");
 
     crate::mcp::tools::validate_path_id(&params.order_id, "order_id")?;
@@ -204,7 +217,7 @@ pub async fn get_order(signer: &TapSigner, params: GetOrderParams) -> Result<Ord
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 

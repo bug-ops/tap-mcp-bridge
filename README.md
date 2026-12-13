@@ -55,7 +55,33 @@ The server reads these environment variables:
 | `TAP_AGENT_DIRECTORY` | Yes | HTTPS URL of your agent directory |
 | `TAP_SIGNING_ALGORITHM` | No | `ed25519` (default) or `rsa-pss-sha256` |
 | `TAP_SIGNING_KEY` | Yes | Private key, encoded as the algorithm requires (see below) |
+| `TAP_MERCHANT_CONFIGS` | No | Merchant TOML files, separated like `PATH` (see [Merchant Credentials](#merchant-credentials)) |
 | `RUST_LOG` | No | Log level, `info` by default |
+
+All merchant tools share one rate limit of 10 calls per second with a burst of 5. A call over the limit is rejected and does not reach the merchant. `process_payment` also has a limit per consumer.
+
+### Merchant Credentials
+
+If a merchant requires an API key or bearer token, describe it in a TOML file. The file names the environment variable that holds the secret, not the secret itself:
+
+```toml
+name = "My Merchant"
+base_url = "https://api.merchant.com"
+
+[auth]
+type = "api_key"          # or "bearer", which takes no header
+header = "X-API-Key"
+env_var = "MERCHANT_API_KEY"
+```
+
+List the file in `TAP_MERCHANT_CONFIGS` and set `MERCHANT_API_KEY` in the server environment. Separate several files with `:` on Unix and `;` on Windows.
+
+- A tool call uses the file whose `base_url` has the same origin (scheme, host and port) as the call's `merchant_url`, and sends its credentials. Calls to any other origin carry no credentials.
+- The server does not start if a file cannot be loaded, has no `base_url`, or repeats the origin of another file.
+- A call fails if the named variable is unset or empty.
+- Variable names starting with `TAP_` are reserved for the server's own settings and are rejected.
+
+The server tools take only credentials from these files. Custom endpoints, field mappings and pagination do not change the requests the tools send.
 
 ### Signing Key
 
@@ -191,6 +217,15 @@ let merchant = DefaultMerchant::from_toml(r#"
 "#)?;
 ```
 
+Every function in `tap_mcp_bridge::mcp` takes the merchant as its second argument and attaches that merchant's credentials to its requests:
+
+```rust
+let catalog = get_products(&signer, &merchant, params).await?;
+```
+
+> [!NOTE]
+> The `mcp` functions use only the merchant's credentials. They send fixed paths and field names; `endpoint_resolver()` and `field_mapper()` are for your own request code.
+
 > [!TIP]
 > See [`examples/merchants/`](tap-mcp-bridge/examples/merchants/) for TOML configuration examples.
 
@@ -225,7 +260,7 @@ let transport = HttpTransport::with_config(&config)?;
 
 - **Retry with backoff** — Exponential backoff for transient failures of `GET` requests without a JSON payload; requests that may change merchant state are sent once
 - **Circuit breaker** — Per-merchant-origin protection for those `GET` requests
-- **Rate limiting** — Token bucket algorithm for request throttling
+- **Rate limiting** — Token bucket limiter; the server applies one to all merchant tools
 - **Audit logging** — Structured security events with sensitive data redaction
 - **Replay protection** — UUID v4 nonce with TTL-driven, fail-closed cache validation
 
@@ -306,7 +341,9 @@ header = "X-API-Key"
 env_var = "MERCHANT_API_KEY"  # type = "bearer" needs only env_var
 ```
 
-`[auth]` applies to product requests only, through the library functions `get_products_with` and `get_product_with`; cart, order, payment, checkout and browse requests do not send it. The credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
+`[auth]` applies to every request the `mcp` functions send for this merchant. The credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
+
+`base_url` must be a remote HTTPS URL. For local development, `TAP_ALLOW_LOOPBACK=1` also accepts `localhost` and `127.0.0.1` over HTTP or HTTPS; do not set it in production.
 
 ### Transport Configuration (TOML)
 

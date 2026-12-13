@@ -21,6 +21,7 @@ use crate::{
         },
         models::{Address, CurrencyCode},
     },
+    merchant::MerchantApi,
     tap::{InteractionType, TapSigner},
 };
 
@@ -283,9 +284,10 @@ pub struct ProrationLineItem {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url))]
-pub async fn get_subscription_plans(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url))]
+pub async fn get_subscription_plans<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: GetPlansParams,
 ) -> Result<PlanCatalog> {
     info!("fetching subscription plans");
@@ -319,7 +321,7 @@ pub async fn get_subscription_plans(
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -333,9 +335,10 @@ pub async fn get_subscription_plans(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
-pub async fn get_subscription_plan(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
+pub async fn get_subscription_plan<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: GetPlanParams,
 ) -> Result<SubscriptionPlan> {
     info!("fetching subscription plan");
@@ -354,7 +357,7 @@ pub async fn get_subscription_plan(
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -384,9 +387,10 @@ struct CreateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
-pub async fn create_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, plan_id = %params.plan_id))]
+pub async fn create_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: CreateSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("creating subscription");
@@ -424,7 +428,7 @@ pub async fn create_subscription(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::prepared(nonce, &request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -438,9 +442,10 @@ pub async fn create_subscription(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn get_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn get_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: GetSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("fetching subscription");
@@ -459,7 +464,7 @@ pub async fn get_subscription(
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -484,9 +489,10 @@ struct UpdateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn update_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn update_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: UpdateSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("updating subscription");
@@ -511,7 +517,7 @@ pub async fn update_subscription(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -536,9 +542,10 @@ struct CancelSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn cancel_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn cancel_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: CancelSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("canceling subscription");
@@ -563,7 +570,7 @@ pub async fn cancel_subscription(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -586,9 +593,10 @@ struct PauseSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn pause_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn pause_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: PauseSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("pausing subscription");
@@ -610,7 +618,7 @@ pub async fn pause_subscription(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -631,9 +639,10 @@ struct ResumeSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn resume_subscription(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn resume_subscription<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: ResumeSubscriptionParams,
 ) -> Result<SubscriptionResponse> {
     info!("resuming subscription");
@@ -654,7 +663,7 @@ pub async fn resume_subscription(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -678,8 +687,12 @@ struct ReportUsageRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id, metric_id = %params.metric_id))]
-pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Result<UsageRecord> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id, metric_id = %params.metric_id))]
+pub async fn report_usage<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: ReportUsageParams,
+) -> Result<UsageRecord> {
     info!("reporting usage");
 
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
@@ -703,7 +716,7 @@ pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Resu
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -717,8 +730,12 @@ pub async fn report_usage(signer: &TapSigner, params: ReportUsageParams) -> Resu
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn get_usage(signer: &TapSigner, params: GetUsageParams) -> Result<UsageSummary> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn get_usage<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: GetUsageParams,
+) -> Result<UsageSummary> {
     info!("fetching usage summary");
 
     crate::mcp::tools::validate_path_id(&params.subscription_id, "subscription_id")?;
@@ -735,7 +752,7 @@ pub async fn get_usage(signer: &TapSigner, params: GetUsageParams) -> Result<Usa
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -755,9 +772,10 @@ struct UpdatePaymentMethodRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn update_payment_method(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn update_payment_method<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: UpdatePaymentMethodParams,
 ) -> Result<SubscriptionResponse> {
     info!("updating payment method");
@@ -787,7 +805,7 @@ pub async fn update_payment_method(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::prepared(nonce, &request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -810,9 +828,10 @@ struct PreviewProrationRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
-pub async fn preview_proration(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, subscription_id = %params.subscription_id))]
+pub async fn preview_proration<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: PreviewProrationParams,
 ) -> Result<ProrationPreview> {
     info!("previewing proration");
@@ -836,7 +855,7 @@ pub async fn preview_proration(
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 

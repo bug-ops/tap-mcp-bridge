@@ -46,7 +46,7 @@ fn in_child(env: &[(&str, &str)]) -> bool {
         .env(CHILD, "1")
         .env("TAP_ALLOW_LOOPBACK", "1")
         .env("NO_PROXY", "127.0.0.1")
-        .env_remove("TAP_ACCEPTANCE_SECRET")
+        .env_remove("MERCHANT_ACCEPTANCE_SECRET")
         .envs(env.iter().copied())
         .output()
         .expect("run child test");
@@ -221,7 +221,14 @@ async fn send_mutations(context: bool) -> Vec<(&'static str, Request, Value)> {
     macro_rules! case {
         ($function:path, $extra:expr, $expected:expr) => {{
             let merchant = Merchant::ok();
-            drop($function(&signer, params(&merchant.url, context, &$extra)).await);
+            drop(
+                $function(
+                    &signer,
+                    &DefaultMerchant::new(),
+                    params(&merchant.url, context, &$extra),
+                )
+                .await,
+            );
             sent.push((stringify!($function), merchant.single(), $expected));
         }};
     }
@@ -308,7 +315,10 @@ async fn send_reads() -> Vec<(&'static str, Request)> {
     macro_rules! case {
         ($function:path, $extra:expr) => {{
             let merchant = Merchant::ok();
-            drop($function(&signer, params(&merchant.url, true, &$extra)).await);
+            drop(
+                $function(&signer, &DefaultMerchant::new(), params(&merchant.url, true, &$extra))
+                    .await,
+            );
             sent.push((stringify!($function), merchant.single()));
         }};
     }
@@ -368,18 +378,37 @@ fn test_apc_nonce_equals_signature_nonce() {
         let mut requests = Vec::new();
         let merchant = Merchant::ok();
         drop(
-            payment::process_payment(&signer, params(&merchant.url, true, &payment_extra())).await,
+            payment::process_payment(
+                &signer,
+                &DefaultMerchant::new(),
+                params(&merchant.url, true, &payment_extra()),
+            )
+            .await,
         );
         requests.push(merchant.single());
         let merchant = Merchant::ok();
         let extra = json!({"plan_id": "plan-1", "payment_method": card("12"),
                            "merchant_public_key_pem": PUBLIC_KEY_PEM});
-        drop(subs::create_subscription(&signer, params(&merchant.url, true, &extra)).await);
+        drop(
+            subs::create_subscription(
+                &signer,
+                &DefaultMerchant::new(),
+                params(&merchant.url, true, &extra),
+            )
+            .await,
+        );
         requests.push(merchant.single());
         let merchant = Merchant::ok();
         let extra = json!({"subscription_id": "sub-1", "payment_method": card("12"),
                            "merchant_public_key_pem": PUBLIC_KEY_PEM});
-        drop(subs::update_payment_method(&signer, params(&merchant.url, true, &extra)).await);
+        drop(
+            subs::update_payment_method(
+                &signer,
+                &DefaultMerchant::new(),
+                params(&merchant.url, true, &extra),
+            )
+            .await,
+        );
         requests.push(merchant.single());
 
         for request in requests {
@@ -417,9 +446,13 @@ fn test_process_payment_invalid_expiry_month_fails_before_sending() {
             let merchant = Merchant::ok();
             let mut extra = payment_extra();
             extra["payment_method"] = card(month);
-            let error = payment::process_payment(&signer(), params(&merchant.url, true, &extra))
-                .await
-                .expect_err("invalid month");
+            let error = payment::process_payment(
+                &signer(),
+                &DefaultMerchant::new(),
+                params(&merchant.url, true, &extra),
+            )
+            .await
+            .expect_err("invalid month");
             assert_matches!(error, BridgeError::InvalidInput(_), "{month}: {error:?}");
             assert!(merchant.requests().is_empty(), "{month}");
         }
@@ -429,7 +462,8 @@ fn test_process_payment_invalid_expiry_month_fails_before_sending() {
 // #240
 
 async fn get_cart(url: &str) -> tap_mcp_bridge::Result<mcp::models::CartState> {
-    cart::get_cart(&signer(), params(url, true, &json!({"cart_id": "c1"}))).await
+    cart::get_cart(&signer(), &DefaultMerchant::new(), params(url, true, &json!({"cart_id": "c1"})))
+        .await
 }
 
 async fn get_cart_error(status: u16, body: String) -> BridgeError {
@@ -558,7 +592,7 @@ fn test_body_bearing_server_error_is_never_retried() {
     let merchant = Merchant::start(|_| reply(503, "busy"));
     let signer = signer();
     let request = params(&merchant.url, true, &payment_extra());
-    assert!(block_on(payment::process_payment(&signer, request)).is_err());
+    assert!(block_on(payment::process_payment(&signer, &DefaultMerchant::new(), request)).is_err());
     assert_eq!(merchant.single().method, "POST");
 }
 
@@ -581,12 +615,12 @@ fn test_persistently_failing_merchant_opens_circuit() {
 // #232
 
 const SECRET: &str = "tok-acceptance-9f8e7d";
-const BEARER: &str = "type = \"bearer\"\nenv_var = \"TAP_ACCEPTANCE_SECRET\"\n";
+const BEARER: &str = "type = \"bearer\"\nenv_var = \"MERCHANT_ACCEPTANCE_SECRET\"\n";
 const API_KEY: &str =
-    "type = \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"TAP_ACCEPTANCE_SECRET\"\n";
+    "type = \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"MERCHANT_ACCEPTANCE_SECRET\"\n";
 
 fn auth_configs() -> [(AuthConfig, &'static str, String); 2] {
-    let env_var = "TAP_ACCEPTANCE_SECRET".to_owned();
+    let env_var = "MERCHANT_ACCEPTANCE_SECRET".to_owned();
     [
         (
             AuthConfig::Bearer { env_var: env_var.clone() },
@@ -603,8 +637,8 @@ fn auth_configs() -> [(AuthConfig, &'static str, String); 2] {
 
 /// Builds a merchant whose configured origin is the loopback mock.
 ///
-/// `with_config` skips validation, which is the only way to configure a plain HTTP loopback
-/// `base_url`. If `with_config` starts validating, these cases move to an in-crate test.
+/// The plain HTTP `base_url` passes validation because the child process runs with
+/// `TAP_ALLOW_LOOPBACK=1`.
 fn loopback_merchant(url: &str, auth: AuthConfig) -> DefaultMerchant {
     DefaultMerchant::with_config(MerchantConfig {
         name: "M".to_owned(),
@@ -612,23 +646,21 @@ fn loopback_merchant(url: &str, auth: AuthConfig) -> DefaultMerchant {
         auth: Some(auth),
         ..MerchantConfig::default()
     })
+    .expect("loopback merchant config")
 }
 
 async fn call_products(merchant: &DefaultMerchant, url: &str) -> [BridgeError; 2] {
     let signer = signer();
-    let list = products::get_products_with(&signer, merchant, params(url, true, &json!({}))).await;
-    let single = products::get_product_with(
-        &signer,
-        merchant,
-        params(url, true, &json!({"product_id": "p1"})),
-    )
-    .await;
+    let list = products::get_products(&signer, merchant, params(url, true, &json!({}))).await;
+    let single =
+        products::get_product(&signer, merchant, params(url, true, &json!({"product_id": "p1"})))
+            .await;
     [list.expect_err("list"), single.expect_err("single")]
 }
 
 #[test]
 fn test_auth_is_not_sent_outside_the_configured_origin() {
-    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
+    if !in_child(&[("MERCHANT_ACCEPTANCE_SECRET", SECRET)]) {
         return;
     }
     block_on(async {
@@ -649,7 +681,7 @@ fn test_auth_is_not_sent_outside_the_configured_origin() {
 
 #[test]
 fn test_configured_auth_is_attached_to_product_requests() {
-    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
+    if !in_child(&[("MERCHANT_ACCEPTANCE_SECRET", SECRET)]) {
         return;
     }
     block_on(async {
@@ -667,7 +699,7 @@ fn test_configured_auth_is_attached_to_product_requests() {
 
 #[test]
 fn test_merchant_echoing_the_secret_does_not_leak_it_through_errors() {
-    if !in_child(&[("TAP_ACCEPTANCE_SECRET", SECRET)]) {
+    if !in_child(&[("MERCHANT_ACCEPTANCE_SECRET", SECRET)]) {
         return;
     }
     block_on(async {

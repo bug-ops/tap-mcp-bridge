@@ -18,6 +18,7 @@ use crate::{
         },
         models::PaymentResult,
     },
+    merchant::MerchantApi,
     security::{KeyedRateLimiter, RateLimitConfig},
     tap::{
         InteractionType, TapSigner,
@@ -170,6 +171,7 @@ struct ProcessPaymentRequest {
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::payment::{PaymentMethodParams, ProcessPaymentParams, process_payment},
@@ -179,6 +181,7 @@ struct ProcessPaymentRequest {
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let payment_method = PaymentMethodParams::Card {
 ///     card_number: "4111111111111111".into(),
@@ -206,14 +209,15 @@ struct ProcessPaymentRequest {
 ///     merchant_public_key_pem: merchant_key_pem.into(),
 /// };
 ///
-/// let result = process_payment(&signer, params).await?;
+/// let result = process_payment(&signer, &merchant, params).await?;
 /// println!("Transaction ID: {}", result.transaction_id);
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
-pub async fn process_payment(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+pub async fn process_payment<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: ProcessPaymentParams,
 ) -> Result<PaymentResult> {
     info!("processing payment");
@@ -246,7 +250,7 @@ pub async fn process_payment(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::prepared(nonce, &request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -295,6 +299,7 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
@@ -304,6 +309,7 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let payment_method = PaymentMethodParams::Card {
 ///     card_number: "4111111111111111".into(),
@@ -324,14 +330,15 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// };
 ///
 /// // Rate-limited payment processing
-/// let result = process_payment_rate_limited(&signer, params).await?;
+/// let result = process_payment_rate_limited(&signer, &merchant, params).await?;
 /// println!("Transaction ID: {}", result.transaction_id);
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
-pub async fn process_payment_rate_limited(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+pub async fn process_payment_rate_limited<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: ProcessPaymentParams,
 ) -> Result<PaymentResult> {
     // Before the limiter, which keeps one entry per distinct id.
@@ -340,7 +347,7 @@ pub async fn process_payment_rate_limited(
 
     info!("rate limit passed, processing payment");
 
-    process_payment(signer, params).await
+    process_payment(signer, merchant, params).await
 }
 
 #[cfg(test)]
@@ -352,6 +359,7 @@ mod tests {
     use std::assert_matches;
 
     use super::*;
+    use crate::DefaultMerchant;
 
     #[test]
     fn test_payment_method_params_card() {
@@ -690,10 +698,11 @@ mod tests {
             merchant_public_key_pem: String::new(),
         };
 
+        let merchant = DefaultMerchant::new();
         // One more than the burst: a limited id would end in `RateLimitExceeded`.
         for _ in 0..4 {
             assert_matches!(
-                process_payment_rate_limited(&signer, params()).await,
+                process_payment_rate_limited(&signer, &merchant, params()).await,
                 Err(BridgeError::InvalidConsumerId(_))
             );
         }

@@ -193,34 +193,20 @@ impl RateLimiter {
     pub async fn acquire(&self) -> Result<()> {
         self.refill().await;
 
-        let current_tokens = self.tokens.load(Ordering::Acquire);
         let required_tokens = 1000; // 1 token * 1000
 
-        if current_tokens >= required_tokens {
-            // Try to atomically subtract tokens
-            if self
-                .tokens
-                .compare_exchange(
-                    current_tokens,
-                    current_tokens - required_tokens,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                debug!(
-                    tokens_remaining = (current_tokens - required_tokens) / 1000,
-                    "Token acquired"
-                );
+        // `try_update` retries lost races, so only a lack of tokens is refused.
+        match self.tokens.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.checked_sub(required_tokens)
+        }) {
+            Ok(previous) => {
+                debug!(tokens_remaining = (previous - required_tokens) / 1000, "Token acquired");
                 Ok(())
-            } else {
-                // Another thread acquired the token first, retry
-                warn!("Token acquisition race, rate limit exceeded");
+            }
+            Err(available) => {
+                warn!(tokens_available = available / 1000, "Rate limit exceeded");
                 Err(BridgeError::RateLimitExceeded)
             }
-        } else {
-            warn!(tokens_available = current_tokens / 1000, "Rate limit exceeded");
-            Err(BridgeError::RateLimitExceeded)
         }
     }
 
@@ -282,16 +268,9 @@ impl RateLimiter {
             let max_tokens = u64::from(self.config.burst_size) * 1000;
 
             // Add tokens up to the maximum
-            #[allow(
-                deprecated,
-                reason = "try_update (rust-lang/rust#135894) is unstable on our MSRV; \
-                          fetch_update is the only stable option until it lands"
-            )]
-            self.tokens
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    Some(current.saturating_add(tokens_to_add).min(max_tokens))
-                })
-                .expect("fetch_update always succeeds with Some");
+            self.tokens.update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current.saturating_add(tokens_to_add).min(max_tokens)
+            });
 
             *last_update = now;
 
@@ -593,6 +572,45 @@ mod tests {
         // Should allow burst_size requests immediately
         for i in 0..config.burst_size {
             assert!(limiter.acquire().await.is_ok(), "Request {i} should be allowed");
+        }
+    }
+
+    /// Concurrent callers must be refused only for lack of tokens, never for losing a race.
+    #[test]
+    fn test_rate_limiter_admits_the_whole_burst_under_contention() {
+        const THREADS: u32 = 8;
+        const CALLS: u32 = 2_000;
+        const ROUNDS: u32 = 40;
+
+        // The race is rare, so one round would often miss it.
+        for round in 0..ROUNDS {
+            let limiter = RateLimiter::new(RateLimitConfig {
+                requests_per_second: 1,
+                burst_size: THREADS * CALLS,
+            });
+            let start = std::sync::Barrier::new(THREADS as usize);
+            let admitted: usize = std::thread::scope(|scope| {
+                let callers: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let runtime = tokio::runtime::Builder::new_current_thread()
+                                .build()
+                                .expect("runtime");
+                            start.wait();
+                            runtime.block_on(async {
+                                let mut admitted = 0;
+                                for _ in 0..CALLS {
+                                    admitted += usize::from(limiter.acquire().await.is_ok());
+                                }
+                                admitted
+                            })
+                        })
+                    })
+                    .collect();
+                callers.into_iter().map(|caller| caller.join().expect("caller")).sum()
+            });
+
+            assert_eq!(admitted, (THREADS * CALLS) as usize, "round {round}");
         }
     }
 

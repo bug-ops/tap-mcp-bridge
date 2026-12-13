@@ -11,7 +11,10 @@ use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use serde::Deserialize;
 use url::{Host, Url};
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    security::LoopbackPolicy,
+};
 
 /// Root merchant configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -62,10 +65,12 @@ impl MerchantConfig {
     ///
     /// This method checks for:
     /// - Base URL must be HTTPS (not HTTP)
-    /// - Base URL must not be localhost or loopback addresses
+    /// - Base URL must not be localhost or loopback addresses, unless `TAP_ALLOW_LOOPBACK=1` admits
+    ///   `http` or `https` to `localhost` or `127.0.0.1` for local development
     /// - Endpoint templates must not contain path traversal sequences
     /// - Field mapping names must not contain injection patterns
-    /// - Environment variable names in auth config must be alphanumeric
+    /// - Environment variable names in auth config must be alphanumeric and must not start with
+    ///   `TAP_`, the prefix of this bridge's own settings
     ///
     /// # Errors
     ///
@@ -85,9 +90,13 @@ impl MerchantConfig {
     /// assert!(config.validate().is_ok());
     /// ```
     pub fn validate(&self) -> Result<()> {
+        self.validate_with(LoopbackPolicy::from_env())
+    }
+
+    fn validate_with(&self, loopback: LoopbackPolicy) -> Result<()> {
         // Validate base_url if not empty (empty is allowed for default config)
         if !self.base_url.is_empty() {
-            self.validate_base_url()?;
+            self.validate_base_url(loopback)?;
         }
 
         // Validate endpoint templates
@@ -108,8 +117,8 @@ impl MerchantConfig {
     }
 
     /// Validates the base URL.
-    fn validate_base_url(&self) -> Result<()> {
-        validate_https_url("base_url", &self.base_url)
+    fn validate_base_url(&self, loopback: LoopbackPolicy) -> Result<()> {
+        validate_https_url("base_url", &self.base_url, loopback)
     }
 }
 
@@ -122,12 +131,16 @@ impl MerchantConfig {
 /// - the unspecified address (`0.0.0.0`, `::`)
 /// - URLs that embed userinfo (`https://user:pass@host`)
 /// - explicit port `0`
-fn validate_https_url(label: &str, url_str: &str) -> Result<()> {
+///
+/// The loopback policy relaxes the first two rules for the hosts it admits.
+fn validate_https_url(label: &str, url_str: &str, loopback: LoopbackPolicy) -> Result<()> {
     let url = Url::parse(url_str).map_err(|e| {
         BridgeError::MerchantConfigError(format!("invalid {label} '{url_str}': {e}"))
     })?;
 
-    if url.scheme() != "https" {
+    let admitted = url.host_str().is_some_and(|host| loopback.admits(host));
+
+    if url.scheme() != "https" && !(admitted && url.scheme() == "http") {
         return Err(BridgeError::MerchantConfigError(format!(
             "{label} must use HTTPS, got: {}",
             url.scheme()
@@ -145,6 +158,7 @@ fn validate_https_url(label: &str, url_str: &str) -> Result<()> {
     }
 
     if let Some(host) = url.host()
+        && !admitted
         && host_is_disallowed(&host)
     {
         return Err(BridgeError::MerchantConfigError(format!(
@@ -460,6 +474,8 @@ impl AuthConfig {
     ///
     /// Checks that:
     /// - Environment variable names are alphanumeric with underscores only
+    /// - Environment variable names do not start with `TAP_` in any letter case, so that a
+    ///   configuration cannot send the bridge's own secrets to a merchant
     /// - Header names do not contain injection characters
     /// - API key headers do not replace a TAP or message framing header
     ///
@@ -492,7 +508,10 @@ impl AuthConfig {
         self.validate()?;
         let (Self::ApiKey { env_var, .. } | Self::Bearer { env_var }) = self;
         let secret = lookup(env_var).filter(|secret| !secret.is_empty()).ok_or_else(|| {
-            BridgeError::MerchantConfigError(format!("environment variable {env_var} is not set"))
+            BridgeError::MerchantConfigError(format!(
+                "environment variable {} is not set",
+                shown_env_var(env_var)
+            ))
         })?;
 
         let (name, text) = match self {
@@ -516,6 +535,20 @@ impl AuthConfig {
     }
 }
 
+/// The configured name as errors may show it.
+///
+/// Errors reach MCP clients, and a secret pasted where the name belongs must not, so only a name
+/// in the conventional upper-case form is shown.
+fn shown_env_var(name: &str) -> &str {
+    let conventional =
+        name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if conventional {
+        name
+    } else {
+        "named by env_var"
+    }
+}
+
 /// Validates an environment variable name.
 fn validate_env_var_name(name: &str) -> Result<()> {
     if name.is_empty() {
@@ -528,17 +561,25 @@ fn validate_env_var_name(name: &str) -> Result<()> {
     // We already checked is_empty, so first char exists
     let first_char = name.chars().next().expect("name is not empty");
     if !first_char.is_ascii_alphabetic() && first_char != '_' {
-        return Err(BridgeError::MerchantConfigError(format!(
-            "environment variable name must start with letter or underscore: {name}"
-        )));
+        return Err(BridgeError::MerchantConfigError(
+            "environment variable name must start with letter or underscore".to_owned(),
+        ));
     }
 
     for ch in name.chars() {
         if !ch.is_ascii_alphanumeric() && ch != '_' {
-            return Err(BridgeError::MerchantConfigError(format!(
-                "environment variable name contains invalid character '{ch}': {name}"
-            )));
+            return Err(BridgeError::MerchantConfigError(
+                "environment variable name contains invalid character".to_owned(),
+            ));
         }
+    }
+
+    if name.to_ascii_uppercase().starts_with("TAP_") {
+        return Err(BridgeError::MerchantConfigError(format!(
+            "environment variable name must not start with TAP_, which is reserved for the \
+             bridge's own settings: {}",
+            shown_env_var(name)
+        )));
     }
 
     Ok(())
@@ -876,7 +917,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = config.validate();
+        let result = config.validate_with(LoopbackPolicy::Deny);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("HTTPS"));
@@ -890,7 +931,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = config.validate();
+        let result = config.validate_with(LoopbackPolicy::Deny);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("localhost"));
@@ -904,7 +945,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = config.validate();
+        let result = config.validate_with(LoopbackPolicy::Deny);
         assert!(result.is_err());
     }
 
@@ -978,6 +1019,20 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.to_string().contains("forbidden name"));
+    }
+
+    #[test]
+    fn test_loopback_policy_admits_only_named_loopback_hosts() {
+        let config =
+            |base_url: &str| MerchantConfig { base_url: base_url.to_owned(), ..Default::default() };
+
+        for url in ["http://127.0.0.1:8080", "https://localhost/api"] {
+            assert!(config(url).validate_with(LoopbackPolicy::AllowPlainHttp).is_ok(), "{url}");
+            assert!(config(url).validate_with(LoopbackPolicy::Deny).is_err(), "{url}");
+        }
+        for url in ["http://[::1]:8080", "https://0.0.0.0", "http://merchant.example"] {
+            assert!(config(url).validate_with(LoopbackPolicy::AllowPlainHttp).is_err(), "{url}");
+        }
     }
 
     #[test]
@@ -1248,6 +1303,16 @@ mod tests {
             let result = MerchantAuth::new(&config, base_url)
                 .resolve_for_with(&url, |_| unreachable!("secret read for {base_url}"));
             assert!(result.is_err(), "{base_url}");
+        }
+    }
+
+    #[test]
+    fn test_errors_do_not_echo_a_secret_given_as_env_var() {
+        for pasted in ["sk-live-9f8e7d", "9f8e7d", "sk_live_9f8e7d"] {
+            let auth = AuthConfig::Bearer { env_var: pasted.to_owned() };
+
+            let error = auth.resolve_with(|_| None).unwrap_err().to_string();
+            assert!(!error.contains("9f8e7d"), "{error}");
         }
     }
 

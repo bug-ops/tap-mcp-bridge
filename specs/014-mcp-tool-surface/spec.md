@@ -1,6 +1,6 @@
 # Spec 014 — `mcp` Subsystem: TAP Operations Exposed as Callable Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes and the merchant auth changes)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -30,7 +30,7 @@ plus a `Params` struct and returns a typed `Result`.
 
 Every commerce operation the bridge supports (legacy checkout/browse, catalog,
 cart, orders, payment, subscription lifecycle) is reachable through one
-consistent function-per-operation shape, sharing one crate-private executor
+consistent function-per-operation shape, parameterized by the merchant, sharing one crate-private executor
 (`execute_tap_request`) so that TAP signing and HTTP request construction are
 implemented exactly once.
 
@@ -47,7 +47,7 @@ implemented exactly once.
 
 | Entity | Description | Key Attributes |
 |--------|-------------|-----------------|
-| `Product` / `ProductVariant` / `ProductCatalog` | Standard catalog wire format | merchant-agnostic; `MerchantApi` implementors convert to/from this shape |
+| `Product` / `ProductVariant` / `ProductCatalog` | Standard catalog wire format | merchant-agnostic; the tools parse merchant responses directly into this shape |
 | `CartItem` / `CartState` | Standard cart wire format | same conversion pattern |
 | `Order` / `OrderLineItem` / `OrderStatus` / `Address` | Standard order wire format | `OrderStatus` is an enum |
 | `PaymentResult` / `PaymentStatus` | Standard payment result | `PaymentStatus` is an enum |
@@ -76,16 +76,18 @@ implemented exactly once.
 | FR-13 | WHEN `checkout_with_tap` or `browse_merchant` receives a 2xx THE SYSTEM SHALL report success without reading the body | must |
 | FR-14 | WHEN a 2xx response to a read cannot be parsed THE SYSTEM SHALL report only the error kind and position, never response values | must |
 | FR-15 | WHEN a call is a GET that sends an ACRO THE SYSTEM SHALL retry transient failures behind a per-origin circuit breaker ([[017-reliability-patterns]]); no other call is retried | must |
-| FR-16 | WHEN `get_products_with` or `get_product_with` is used with a merchant that configures authentication THE SYSTEM SHALL attach the credentials as defined in [[015-merchant-abstraction]] | must |
+| FR-16 | WHEN any of the 24 tool functions is called with `merchant: &M` (`M: MerchantApi`) THE SYSTEM SHALL attach the credentials of `merchant.auth_config()`, if any, to every request it sends, only for a `merchant_url` with the origin of the merchant's `base_url` ([[015-merchant-abstraction]] FR-7, FR-9) | must |
 | FR-17 | WHEN the executor builds a request THE SYSTEM SHALL append the path to the merchant base path, sign the resulting URL and send that same URL ([[016-transport-layer]] FR-10), rejecting a `merchant_url` with a query or fragment | must |
 | FR-18 | WHEN a POST, PUT or DELETE sent to the merchant fails with an unknown effect THE SYSTEM SHALL return `BridgeError::OutcomeUnknown` with the `WriteMethod` and the underlying error, whose message it includes ([[016-transport-layer]] FR-12); a failure of credential resolution before sending is not reclassified | must |
+| FR-19 | WHEN `get_products` sends or reads the catalog page size THE SYSTEM SHALL use `per_page`, in the query and in the response | must |
+| FR-20 | THE SYSTEM SHALL build every tool path from the standard TAP conventions; no tool applies the merchant's `endpoint_resolver()`, `field_mapper()`, transformers or `to_standard_*` conversions, so a merchant configuration contributes only credentials | must |
 
 ## 4. Non-Functional Requirements
 
 | ID | Category | Requirement |
 |----|----------|-------------|
 | NFR-1 | Security | `TAP_ALLOW_LOOPBACK=1` is a documented escape hatch for local testing; it must never be set in production merchant integrations. This is flagged in `.claude/rules/continuous-improvement.md` § Security Audit Depth as an item requiring continued scrutiny |
-| NFR-2 | Consistency | All tool functions (`checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`, `process_payment_rate_limited`, plus the subscription tools) follow the `async fn(&TapSigner, Params) -> Result<T>` shape |
+| NFR-2 | Consistency | All tool functions (`checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`, `process_payment_rate_limited`, plus the subscription tools) follow the `async fn(&TapSigner, &M, Params) -> Result<T>` shape with `M: MerchantApi` |
 | NFR-3 | Testability | Inline `#[cfg(test)]` modules exist per file across `mcp/` and `mcp/subscriptions/` |
 | NFR-4 | Performance | One `reqwest::Client` is shared by all tools; HTTP/2 is negotiated by ALPN, without prior knowledge |
 
@@ -102,7 +104,7 @@ implemented exactly once.
 ## 6. Agent Boundaries
 
 ### Always (without asking)
-- Add new tool functions following the existing `async fn(&TapSigner, Params) -> Result<T>` shape
+- Add new tool functions following the existing `async fn(&TapSigner, &M, Params) -> Result<T>` shape
 - Route new HTTP calls through `execute_tap_request`, not a new ad hoc client
 
 ### Ask First
@@ -114,7 +116,7 @@ implemented exactly once.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: merchant authentication reaches only product requests (#350); the product catalog is read with `perPage` (#356); tools other than `process_payment` have no rate limit (#353); only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363); a write answered with 3xx is reported as a rejection although its effect is unknown (#376); request spans and retry warnings record the consumer id and the full query (#378).
+Open gaps tracked as issues: only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363); a write answered with 3xx is reported as a rejection although its effect is unknown (#376); request spans and retry warnings record the consumer id and the full query (#378).
 
 ## 8. See Also
 

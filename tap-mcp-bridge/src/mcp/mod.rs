@@ -26,6 +26,14 @@
 //! - [`checkout_with_tap`]: Execute a payment checkout with TAP authentication
 //! - [`browse_merchant`]: Browse merchant catalog with verified agent identity
 //!
+//! # Merchants
+//!
+//! Every tool takes the merchant to talk to as a [`MerchantApi`](crate::merchant::MerchantApi)
+//! value. Its credentials are attached only when the request URL has the origin of its configured
+//! `base_url`; a call to any other origin fails before anything is sent. A merchant without
+//! authentication, such as [`DefaultMerchant::new`](crate::DefaultMerchant::new), may be used with
+//! any URL.
+//!
 //! # Architecture
 //!
 //! ```text
@@ -47,6 +55,7 @@
 //! # Examples
 //!
 //! ```rust,no_run
+//! # use tap_mcp_bridge::merchant::DefaultMerchant;
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
 //!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
@@ -56,6 +65,7 @@
 //! # async fn example() -> tap_mcp_bridge::error::Result<()> {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! let params = CheckoutParams {
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
@@ -70,7 +80,7 @@
 //!     },
 //! };
 //!
-//! let result = checkout_with_tap(&signer, params).await?;
+//! let result = checkout_with_tap(&signer, &merchant, params).await?;
 //! println!("Status: {}", result.status);
 //! # Ok(())
 //! # }

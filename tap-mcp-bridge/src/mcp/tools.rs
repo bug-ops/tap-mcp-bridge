@@ -9,6 +9,8 @@ use crate::{
         context::ConsumerContext,
         http::{HttpMethod, TapPayload, TapRequest, execute_tap_request_discarding_body},
     },
+    merchant::MerchantApi,
+    security::{LoopbackPolicy, is_named_loopback},
     tap::{InteractionType, TapSigner},
 };
 
@@ -67,6 +69,7 @@ pub struct BrowseResult {
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// # use tap_mcp_bridge::mcp::checkout_with_tap;
 /// # use tap_mcp_bridge::mcp::CheckoutParams;
 /// # use tap_mcp_bridge::mcp::context::ConsumerContext;
@@ -75,6 +78,7 @@ pub struct BrowseResult {
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let params = CheckoutParams {
 ///     merchant_url: "https://merchant.com".into(),
@@ -89,13 +93,14 @@ pub struct BrowseResult {
 ///     },
 /// };
 ///
-/// let result = checkout_with_tap(&signer, params).await?;
+/// let result = checkout_with_tap(&signer, &merchant, params).await?;
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "checkout"))]
-pub async fn checkout_with_tap(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "checkout"))]
+pub async fn checkout_with_tap<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: CheckoutParams,
 ) -> Result<CheckoutResult> {
     info!(method = "POST", "executing TAP checkout");
@@ -112,7 +117,7 @@ pub async fn checkout_with_tap(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -135,6 +140,7 @@ pub async fn checkout_with_tap(
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// # use tap_mcp_bridge::mcp::browse_merchant;
 /// # use tap_mcp_bridge::mcp::BrowseParams;
 /// # use tap_mcp_bridge::mcp::context::ConsumerContext;
@@ -143,6 +149,7 @@ pub async fn checkout_with_tap(
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let params = BrowseParams {
 ///     merchant_url: "https://merchant.com".into(),
@@ -156,12 +163,16 @@ pub async fn checkout_with_tap(
 ///     },
 /// };
 ///
-/// let result = browse_merchant(&signer, params).await?;
+/// let result = browse_merchant(&signer, &merchant, params).await?;
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "browse"))]
-pub async fn browse_merchant(signer: &TapSigner, params: BrowseParams) -> Result<BrowseResult> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id, interaction_type = "browse"))]
+pub async fn browse_merchant<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: BrowseParams,
+) -> Result<BrowseResult> {
     info!(method = "GET", "browsing merchant catalog");
 
     let path =
@@ -174,7 +185,7 @@ pub async fn browse_merchant(signer: &TapSigner, params: BrowseParams) -> Result
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -251,35 +262,30 @@ pub(crate) fn validate_path_id(id: &str, field: &str) -> Result<()> {
 /// production: it disables HTTPS enforcement on the loopback interface and
 /// exposes signed TAP requests over plaintext.
 pub(crate) fn parse_merchant_url(url_str: &str) -> Result<url::Url> {
-    parse_merchant_url_with_policy(url_str, loopback_allowed_via_env())
-}
-
-/// Returns `true` when `TAP_ALLOW_LOOPBACK` is set to `1`.
-fn loopback_allowed_via_env() -> bool {
-    std::env::var("TAP_ALLOW_LOOPBACK").is_ok_and(|v| v == "1")
+    parse_merchant_url_with_policy(url_str, LoopbackPolicy::from_env())
 }
 
 /// Pure policy helper used by [`parse_merchant_url`].
 ///
 /// Splitting the env-var read from the URL validation lets unit tests
 /// exercise both branches without mutating process state.
-fn parse_merchant_url_with_policy(url_str: &str, allow_loopback: bool) -> Result<url::Url> {
+fn parse_merchant_url_with_policy(url_str: &str, policy: LoopbackPolicy) -> Result<url::Url> {
     let url = url::Url::parse(url_str)
         .map_err(|e| BridgeError::InvalidMerchantUrl(format!("parse error: {e}")))?;
 
-    let is_loopback_host =
-        matches!(url.host_str(), Some(h) if h == "localhost" || h == "127.0.0.1");
+    let is_loopback_host = url.host_str().is_some_and(is_named_loopback);
+    let admitted_loopback = url.host_str().is_some_and(|host| policy.admits(host));
 
     let scheme_ok = match url.scheme() {
         "https" => true,
-        "http" => allow_loopback && is_loopback_host,
+        "http" => admitted_loopback,
         _ => false,
     };
     if !scheme_ok {
         return Err(BridgeError::InvalidMerchantUrl("URL must use HTTPS".into()));
     }
 
-    if is_loopback_host && !allow_loopback {
+    if is_loopback_host && !admitted_loopback {
         return Err(BridgeError::InvalidMerchantUrl("localhost URLs not allowed".into()));
     }
 
@@ -325,7 +331,7 @@ mod tests {
 
     #[test]
     fn test_parse_merchant_url_rejects_localhost() {
-        let url = parse_merchant_url("https://localhost:3000");
+        let url = parse_merchant_url_with_policy("https://localhost:3000", LoopbackPolicy::Deny);
         assert_matches!(
             url,
             Err(BridgeError::InvalidMerchantUrl(_)),
@@ -338,13 +344,13 @@ mod tests {
 
     #[test]
     fn test_parse_merchant_url_rejects_localhost_plain() {
-        let url = parse_merchant_url("https://localhost");
+        let url = parse_merchant_url_with_policy("https://localhost", LoopbackPolicy::Deny);
         assert!(url.is_err());
     }
 
     #[test]
     fn test_parse_merchant_url_rejects_127_0_0_1() {
-        let url = parse_merchant_url("https://127.0.0.1:8080");
+        let url = parse_merchant_url_with_policy("https://127.0.0.1:8080", LoopbackPolicy::Deny);
         assert!(url.is_err());
     }
 
@@ -374,31 +380,38 @@ mod tests {
 
     #[test]
     fn test_parse_merchant_url_with_policy_default_rejects_http_loopback() {
-        let url = parse_merchant_url_with_policy("http://127.0.0.1:1234", false);
+        let url = parse_merchant_url_with_policy("http://127.0.0.1:1234", LoopbackPolicy::Deny);
         assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_default_rejects_https_loopback() {
-        let url = parse_merchant_url_with_policy("https://localhost:1234", false);
+        let url = parse_merchant_url_with_policy("https://localhost:1234", LoopbackPolicy::Deny);
         assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_loopback_accepts_http_127001() {
-        let url = parse_merchant_url_with_policy("http://127.0.0.1:8080/api", true);
+        let url = parse_merchant_url_with_policy(
+            "http://127.0.0.1:8080/api",
+            LoopbackPolicy::AllowPlainHttp,
+        );
         assert!(url.is_ok(), "expected http://127.0.0.1 to be accepted: {url:?}");
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_loopback_accepts_http_localhost() {
-        let url = parse_merchant_url_with_policy("http://localhost:3000", true);
+        let url =
+            parse_merchant_url_with_policy("http://localhost:3000", LoopbackPolicy::AllowPlainHttp);
         assert!(url.is_ok(), "expected http://localhost to be accepted: {url:?}");
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_loopback_accepts_https_loopback() {
-        let url = parse_merchant_url_with_policy("https://127.0.0.1:1234", true);
+        let url = parse_merchant_url_with_policy(
+            "https://127.0.0.1:1234",
+            LoopbackPolicy::AllowPlainHttp,
+        );
         assert!(url.is_ok(), "expected https://127.0.0.1 to be accepted: {url:?}");
     }
 
@@ -406,13 +419,15 @@ mod tests {
     fn test_parse_merchant_url_with_policy_loopback_still_rejects_http_remote() {
         // The override is scoped to loopback hosts — plaintext to a remote host
         // remains rejected even with allow_loopback=true.
-        let url = parse_merchant_url_with_policy("http://merchant.com", true);
+        let url =
+            parse_merchant_url_with_policy("http://merchant.com", LoopbackPolicy::AllowPlainHttp);
         assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_loopback_still_rejects_ws() {
-        let url = parse_merchant_url_with_policy("ws://127.0.0.1:1234", true);
+        let url =
+            parse_merchant_url_with_policy("ws://127.0.0.1:1234", LoopbackPolicy::AllowPlainHttp);
         assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 

@@ -16,6 +16,7 @@ use crate::{
         },
         models::CartState,
     },
+    merchant::MerchantApi,
     tap::{InteractionType, TapSigner},
 };
 
@@ -104,8 +105,12 @@ struct UpdateCartItemRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
-pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<CartState> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+pub async fn add_to_cart<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: AddToCartParams,
+) -> Result<CartState> {
     info!("adding item to cart");
 
     let request_body = AddToCartRequest {
@@ -124,7 +129,7 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -138,8 +143,12 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id))]
-pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartState> {
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id))]
+pub async fn get_cart<M: MerchantApi>(
+    signer: &TapSigner,
+    merchant: &M,
+    params: GetCartParams,
+) -> Result<CartState> {
     info!("fetching cart state");
 
     let path = build_url_with_query("/cart", &[
@@ -154,7 +163,7 @@ pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartS
         path: &path,
         interaction_type: InteractionType::Browse,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -168,9 +177,10 @@ pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartS
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
-pub async fn update_cart_item(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
+pub async fn update_cart_item<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: UpdateCartItemParams,
 ) -> Result<CartState> {
     info!("updating cart item");
@@ -191,7 +201,7 @@ pub async fn update_cart_item(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::json(&request_body)?,
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 
@@ -205,9 +215,10 @@ pub async fn update_cart_item(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
-pub async fn remove_from_cart(
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
+pub async fn remove_from_cart<M: MerchantApi>(
     signer: &TapSigner,
+    merchant: &M,
     params: RemoveFromCartParams,
 ) -> Result<CartState> {
     info!("removing item from cart");
@@ -226,7 +237,7 @@ pub async fn remove_from_cart(
         path: &path,
         interaction_type: InteractionType::Checkout,
         payload: TapPayload::Acro(params.context.into()),
-        auth: None,
+        auth: merchant.auth_config(),
     })
     .await?;
 

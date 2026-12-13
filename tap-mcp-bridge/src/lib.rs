@@ -46,6 +46,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
+//!     DefaultMerchant,
 //!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -54,6 +55,7 @@
 //! // Create agent signing key (in production, load from secure storage)
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! // Define checkout parameters
 //! let params = CheckoutParams {
@@ -70,7 +72,7 @@
 //! };
 //!
 //! // Execute TAP-authenticated checkout
-//! let result = checkout_with_tap(&signer, params).await?;
+//! let result = checkout_with_tap(&signer, &merchant, params).await?;
 //!
 //! println!("Status: {}", result.status);
 //! println!("Message: {}", result.message);
@@ -83,6 +85,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
+//!     DefaultMerchant,
 //!     mcp::{BrowseParams, browse_merchant, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -90,6 +93,7 @@
 //! # async fn example() -> tap_mcp_bridge::error::Result<()> {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! let params = BrowseParams {
 //!     merchant_url: "https://merchant.example.com".to_string(),
@@ -103,7 +107,7 @@
 //!     },
 //! };
 //!
-//! let result = browse_merchant(&signer, params).await?;
+//! let result = browse_merchant(&signer, &merchant, params).await?;
 //! println!("Status: {}", result.status);
 //! println!("Data: {}", result.data);
 //! # Ok(())
@@ -251,7 +255,7 @@
 //! ```rust
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
-//!     BridgeError,
+//!     BridgeError, DefaultMerchant,
 //!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -259,6 +263,7 @@
 //! # async fn example() {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! let params = CheckoutParams {
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
@@ -273,7 +278,7 @@
 //!     },
 //! };
 //!
-//! match checkout_with_tap(&signer, params).await {
+//! match checkout_with_tap(&signer, &merchant, params).await {
 //!     Ok(result) => println!("Success: {}", result.status),
 //!     Err(BridgeError::InvalidMerchantUrl(msg)) => {
 //!         eprintln!("Invalid URL: {}", msg);

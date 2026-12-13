@@ -7,7 +7,7 @@ use std::{assert_matches, net::TcpListener};
 use common::{Action, Merchant, block_on, in_child, params, signer};
 use serde_json::{Value, json};
 use tap_mcp_bridge::{
-    BridgeError,
+    BridgeError, DefaultMerchant,
     mcp::{cart, payment},
     reliability::{RetryPolicy, is_retryable, retry_with_backoff},
     transport::{HttpMethod, WriteMethod},
@@ -34,7 +34,7 @@ fn payment_extra() -> Value {
 }
 
 async fn pay(url: &str) -> tap_mcp_bridge::Result<()> {
-    payment::process_payment(&signer(), params(url, &payment_extra()))
+    payment::process_payment(&signer(), &DefaultMerchant::new(), params(url, &payment_extra()))
         .await
         .map(drop)
 }
@@ -87,13 +87,21 @@ fn test_put_and_delete_report_their_method() {
     let merchant = Merchant::replying(500, "boom");
     let item = json!({"cart_id": "c1", "item_id": "i1", "quantity": 2});
     block_on(async {
-        let error = cart::update_cart_item(&signer(), params(&merchant.url, &item))
-            .await
-            .expect_err("500");
+        let error = cart::update_cart_item(
+            &signer(),
+            &DefaultMerchant::new(),
+            params(&merchant.url, &item),
+        )
+        .await
+        .expect_err("500");
         assert_unknown(&error, WriteMethod::Put);
-        let error = cart::remove_from_cart(&signer(), params(&merchant.url, &item))
-            .await
-            .expect_err("500");
+        let error = cart::remove_from_cart(
+            &signer(),
+            &DefaultMerchant::new(),
+            params(&merchant.url, &item),
+        )
+        .await
+        .expect_err("500");
         assert_unknown(&error, WriteMethod::Delete);
     });
 }
@@ -150,9 +158,12 @@ fn test_failed_read_is_not_reported_as_unknown_outcome() {
         return;
     }
     let merchant = Merchant::replying(503, "busy");
-    let error =
-        block_on(cart::get_cart(&signer(), params(&merchant.url, &json!({"cart_id": "c1"}))))
-            .expect_err("503");
+    let error = block_on(cart::get_cart(
+        &signer(),
+        &DefaultMerchant::new(),
+        params(&merchant.url, &json!({"cart_id": "c1"})),
+    ))
+    .expect_err("503");
     assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
 }
 
