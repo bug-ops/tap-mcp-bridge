@@ -9,14 +9,14 @@ use common::{Action, Merchant, Request, block_on, in_child, params, signer, sign
 use ed25519_dalek::{Signature, Verifier};
 use serde_json::json;
 use tap_mcp_bridge::{
-    BridgeError,
+    BridgeError, DefaultMerchant,
     mcp::{self, cart},
     reliability::{RetryPolicy, retry_with_backoff},
     tap::{TapSigner, jwe::RsaPublicKey},
 };
 
 async fn get_cart(url: &str) -> tap_mcp_bridge::Result<mcp::models::CartState> {
-    cart::get_cart(&signer(), params(url, &json!({"cart_id": "c1"}))).await
+    cart::get_cart(&signer(), &DefaultMerchant::new(), params(url, &json!({"cart_id": "c1"}))).await
 }
 
 fn head(request: &Request) -> &str {
@@ -117,6 +117,7 @@ fn test_body_bearing_signature_covers_base_path_and_query() {
     let url = format!("{}/shop", merchant.url);
     drop(block_on(cart::add_to_cart(
         &signer(),
+        &DefaultMerchant::new(),
         params(&url, &json!({"product_id": "p1", "quantity": 1})),
     )));
     let request = merchant.single();

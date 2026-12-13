@@ -3,8 +3,6 @@
 //! This module provides functions for browsing merchant product catalogs
 //! with TAP authentication.
 
-use std::sync::OnceLock;
-
 use serde::Deserialize;
 use tracing::{info, instrument};
 
@@ -18,17 +16,9 @@ use crate::{
         },
         models::{Product, ProductCatalog},
     },
-    merchant::{DefaultMerchant, MerchantApi},
+    merchant::MerchantApi,
     tap::{InteractionType, TapSigner},
 };
-
-/// Singleton instance of the default merchant to avoid repeated allocations.
-static DEFAULT_MERCHANT: OnceLock<DefaultMerchant> = OnceLock::new();
-
-/// Returns a reference to the singleton default merchant instance.
-fn default_merchant() -> &'static DefaultMerchant {
-    DEFAULT_MERCHANT.get_or_init(DefaultMerchant::new)
-}
 
 /// Parameters for getting product catalog.
 #[derive(Debug, Deserialize)]
@@ -73,14 +63,10 @@ struct ProductCatalogResponse {
     products: Vec<Product>,
     total: u32,
     page: u32,
-    #[serde(rename = "perPage")]
     per_page: u32,
 }
 
 /// Retrieves product catalog from merchant with TAP authentication.
-///
-/// This is a convenience wrapper that uses `DefaultMerchant` with standard
-/// TAP conventions. For custom merchant configurations, use `get_products_with`.
 ///
 /// # Errors
 ///
@@ -89,6 +75,7 @@ struct ProductCatalogResponse {
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::{
@@ -101,6 +88,7 @@ struct ProductCatalogResponse {
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let params = GetProductsParams {
 ///     merchant_url: "https://merchant.com".into(),
@@ -118,22 +106,13 @@ struct ProductCatalogResponse {
 ///     per_page: Some(20),
 /// };
 ///
-/// let catalog = get_products(&signer, params).await?;
+/// let catalog = get_products(&signer, &merchant, params).await?;
 /// println!("Found {} products", catalog.products.len());
 /// # Ok(())
 /// # }
 /// ```
-pub async fn get_products(signer: &TapSigner, params: GetProductsParams) -> Result<ProductCatalog> {
-    get_products_with(signer, default_merchant(), params).await
-}
-
-/// Retrieves product catalog using a specific merchant configuration.
-///
-/// # Errors
-///
-/// Returns error if signature generation, HTTP request, or response parsing fails.
 #[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
-pub async fn get_products_with<M: MerchantApi>(
+pub async fn get_products<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetProductsParams,
@@ -183,9 +162,6 @@ pub async fn get_products_with<M: MerchantApi>(
     })
     .await?;
 
-    // Note: For now, we're using the standard response format since DefaultMerchant
-    // uses identity conversion. Custom merchant implementations can deserialize
-    // their own format and convert via to_standard_catalog.
     let catalog: ProductCatalogResponse = parse_response(&response, "catalog")?;
 
     Ok(ProductCatalog {
@@ -198,9 +174,6 @@ pub async fn get_products_with<M: MerchantApi>(
 
 /// Retrieves a single product from merchant with TAP authentication.
 ///
-/// This is a convenience wrapper that uses `DefaultMerchant` with standard
-/// TAP conventions. For custom merchant configurations, use `get_product_with`.
-///
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
@@ -208,6 +181,7 @@ pub async fn get_products_with<M: MerchantApi>(
 /// # Examples
 ///
 /// ```no_run
+/// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::{
@@ -220,6 +194,7 @@ pub async fn get_products_with<M: MerchantApi>(
 /// # async fn example() -> tap_mcp_bridge::error::Result<()> {
 /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+/// let merchant = DefaultMerchant::new();
 ///
 /// let params = GetProductParams {
 ///     merchant_url: "https://merchant.com".into(),
@@ -234,22 +209,13 @@ pub async fn get_products_with<M: MerchantApi>(
 ///     },
 /// };
 ///
-/// let product = get_product(&signer, params).await?;
+/// let product = get_product(&signer, &merchant, params).await?;
 /// println!("Product: {}", product.name);
 /// # Ok(())
 /// # }
 /// ```
-pub async fn get_product(signer: &TapSigner, params: GetProductParams) -> Result<Product> {
-    get_product_with(signer, default_merchant(), params).await
-}
-
-/// Retrieves a single product using a specific merchant configuration.
-///
-/// # Errors
-///
-/// Returns error if signature generation, HTTP request, or response parsing fails.
 #[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, product_id = %params.product_id))]
-pub async fn get_product_with<M: MerchantApi>(
+pub async fn get_product<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
     params: GetProductParams,
@@ -420,7 +386,7 @@ mod tests {
             "products": [],
             "total": 150,
             "page": 3,
-            "perPage": 25
+            "per_page": 25
         }"#;
 
         let response: ProductCatalogResponse = serde_json::from_str(json).unwrap();
@@ -447,7 +413,7 @@ mod tests {
             ],
             "total": 1,
             "page": 1,
-            "perPage": 20
+            "per_page": 20
         }"#;
 
         let response: ProductCatalogResponse = serde_json::from_str(json).unwrap();

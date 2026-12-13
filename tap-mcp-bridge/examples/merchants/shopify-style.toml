@@ -7,6 +7,9 @@ name = "Shopify-Style Store"
 base_url = "https://mystore.myshopify.com"
 api_prefix = "/admin/api/2024-01"
 
+# Shopify uses cursor-based pagination
+pagination = "cursor_based"
+
 [endpoints]
 products = "/products.json"
 product = "/products/{id}.json"
@@ -32,9 +35,6 @@ total_price = "total"
 subtotal_price = "subtotal"
 total_tax = "tax"
 created_at = "created_at"
-
-# Shopify uses cursor-based pagination
-pagination = "cursor_based"
 
 # Shopify requires a private app token
 [auth]

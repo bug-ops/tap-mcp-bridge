@@ -68,7 +68,7 @@ pub enum BridgeError {
     ///
     /// # Recovery
     ///
-    /// Check that the Ed25519 signing key is valid and system time is correctly set.
+    /// Check that the signing key is valid and system time is correctly set.
     #[error("TAP signature generation failed: {0}")]
     SignatureError(String),
 
@@ -119,7 +119,7 @@ pub enum BridgeError {
     /// # Recovery
     ///
     /// Verify that:
-    /// - Signing keys are valid Ed25519 keys
+    /// - Signing keys are valid Ed25519 or RSA keys
     /// - Key material has not been corrupted
     /// - System has sufficient entropy for cryptographic operations
     #[error("Cryptographic operation failed: {0}")]

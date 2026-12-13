@@ -24,6 +24,7 @@ use std::env;
 
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::{
+    DefaultMerchant,
     error::BridgeError,
     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
     tap::TapSigner,
@@ -62,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let signing_key = load_signing_key()?;
     let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+    let merchant = DefaultMerchant::new();
 
     // Example 1: Invalid URL (HTTP instead of HTTPS)
     println!("Example 1: Testing HTTP URL (should fail)");
@@ -78,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
-    match checkout_with_tap(&signer, params).await {
+    match checkout_with_tap(&signer, &merchant, params).await {
         Ok(_) => println!("   Unexpected success"),
         Err(BridgeError::InvalidMerchantUrl(msg)) => {
             println!("   ✓ Caught validation error: {}", msg);
@@ -102,7 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
-    match checkout_with_tap(&signer, params).await {
+    match checkout_with_tap(&signer, &merchant, params).await {
         Ok(_) => println!("   Unexpected success"),
         Err(BridgeError::InvalidMerchantUrl(msg)) => {
             println!("   ✓ Caught security validation: {}", msg);
@@ -126,7 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
-    match checkout_with_tap(&signer, params).await {
+    match checkout_with_tap(&signer, &merchant, params).await {
         Ok(result) => {
             println!("   ✓ Success: {}", result.status);
         }
@@ -149,7 +151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Example 4: Comprehensive error matching
     println!("\nExample 4: Comprehensive error pattern matching");
-    let result = checkout_with_tap(&signer, CheckoutParams {
+    let result = checkout_with_tap(&signer, &merchant, CheckoutParams {
         merchant_url: "https://merchant.example.com/api/checkout".to_owned(),
         consumer_id: "user-789".to_owned(),
         intent: "browsing".to_owned(),

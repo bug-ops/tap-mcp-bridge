@@ -297,7 +297,11 @@ let mcp_request = ToolCall {
 };
 
 // Convert to TAP Request
-async fn checkout_with_tap(signer: &TapSigner, params: CheckoutParams) -> Result<ToolResult> {
+async fn checkout_with_tap(
+    signer: &TapSigner,
+    merchant: &impl MerchantApi,
+    params: CheckoutParams,
+) -> Result<ToolResult> {
     // 1. Generate nonce
     let nonce = uuid::Uuid::new_v4().to_string();
 
@@ -388,10 +392,12 @@ This allows developers to:
 use tap_mcp_bridge::{
     mcp::{checkout_with_tap, CheckoutParams},
     tap::TapSigner,
+    DefaultMerchant,
 };
 
 // Use as library functions
-let result = checkout_with_tap(&signer, params).await?;
+let merchant = DefaultMerchant::new();
+let result = checkout_with_tap(&signer, &merchant, params).await?;
 ```
 
 2. **Create custom MCP servers**:
@@ -418,7 +424,7 @@ async fn main() {
       "command": "tap-mcp-server",
       "args": ["--agent-id", "agent-123"],
       "env": {
-        "TAP_SIGNING_KEY": "path/to/key.pem"
+        "TAP_SIGNING_KEY": "output-of-openssl-rand-hex-32"
       }
     }
   }
@@ -500,21 +506,9 @@ Payment credentials are handled securely:
 
 ### 3. Rate Limiting
 
-MCP tools can be rate-limited to prevent abuse:
+`tap-mcp-server` applies one rate limit to all merchant tools: 10 calls per second with a burst of 5. A call over the limit is rejected and does not reach the merchant. `process_payment` also has a limit per consumer.
 
-```rust
-use governor::{Quota, RateLimiter};
-
-let limiter = RateLimiter::direct(Quota::per_second(nonzero!(10u32)));
-
-async fn checkout_with_tap(signer: &TapSigner, params: CheckoutParams) -> Result<ToolResult> {
-    // Wait for rate limit
-    limiter.until_ready().await;
-
-    // Execute checkout
-    // ...
-}
-```
+If you call the library functions directly, apply your own limit with `tap_mcp_bridge::security::RateLimiter`; only `process_payment_rate_limited` includes one.
 
 ## Testing
 
@@ -588,7 +582,7 @@ cargo build --release --bin tap-mcp-server
       "env": {
         "TAP_AGENT_ID": "agent-123",
         "TAP_AGENT_DIRECTORY": "https://agent.example.com",
-        "TAP_SIGNING_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "TAP_SIGNING_KEY": "output-of-openssl-rand-hex-32"
       }
     }
   }

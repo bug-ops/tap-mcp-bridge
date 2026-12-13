@@ -9,7 +9,7 @@
 //! This library solves a critical problem: how can AI agents autonomously transact
 //! with merchants while maintaining security and trust? TAP-MCP Bridge provides:
 //!
-//! - **Cryptographic Authentication**: RFC 9421 HTTP Message Signatures with Ed25519
+//! - **Cryptographic Authentication**: RFC 9421 HTTP Message Signatures with Ed25519 or RSA-PSS
 //! - **MCP Integration**: Expose TAP operations as MCP tools for AI agents
 //! - **Security by Default**: HTTPS-only, input validation, timeout protection
 //! - **RFC Compliance**: Implements RFC 9421 (HTTP Signatures) and RFC 7638 (JWK Thumbprints)
@@ -28,7 +28,7 @@
 //! │  ┌──────────────┐      ┌──────────────────┐    │
 //! │  │  MCP Tools   │──────│  TAP Signatures  │    │
 //! │  │  (checkout,  │      │  (RFC 9421 +     │    │
-//! │  │   browse)    │      │   Ed25519)       │    │
+//! │  │   browse)    │      │   Ed25519/RSA)   │    │
 //! │  └──────────────┘      └──────────────────┘    │
 //! └────────┬───────────────────────────────────────┘
 //!          │ HTTPS + TAP Signatures
@@ -46,6 +46,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
+//!     DefaultMerchant,
 //!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -54,6 +55,7 @@
 //! // Create agent signing key (in production, load from secure storage)
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! // Define checkout parameters
 //! let params = CheckoutParams {
@@ -70,7 +72,7 @@
 //! };
 //!
 //! // Execute TAP-authenticated checkout
-//! let result = checkout_with_tap(&signer, params).await?;
+//! let result = checkout_with_tap(&signer, &merchant, params).await?;
 //!
 //! println!("Status: {}", result.status);
 //! println!("Message: {}", result.message);
@@ -83,6 +85,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
+//!     DefaultMerchant,
 //!     mcp::{BrowseParams, browse_merchant, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -90,6 +93,7 @@
 //! # async fn example() -> tap_mcp_bridge::error::Result<()> {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! let params = BrowseParams {
 //!     merchant_url: "https://merchant.example.com".to_string(),
@@ -103,7 +107,7 @@
 //!     },
 //! };
 //!
-//! let result = browse_merchant(&signer, params).await?;
+//! let result = browse_merchant(&signer, &merchant, params).await?;
 //! println!("Status: {}", result.status);
 //! println!("Data: {}", result.data);
 //! # Ok(())
@@ -160,7 +164,7 @@
 //!
 //! # Module Organization
 //!
-//! - [`tap`]: TAP protocol implementation (RFC 9421 signatures, Ed25519 signing)
+//! - [`tap`]: TAP protocol implementation (RFC 9421 signatures, Ed25519 and RSA-PSS signing)
 //! - [`mcp`]: MCP tools for AI agent integration (checkout, browse)
 //! - [`transport`]: Transport protocol abstraction (HTTP/1.1, HTTP/2, future: HTTP/3, gRPC)
 //! - [`error`]: Error types with recovery guidance
@@ -204,7 +208,7 @@
 //!
 //! **Core Capabilities**:
 //! - ✅ Two MCP tools: `checkout_with_tap`, `browse_merchant`
-//! - ✅ RFC 9421 signature generation with Ed25519
+//! - ✅ RFC 9421 signature generation with Ed25519 or RSA-PSS-SHA256
 //! - ✅ TAP required parameters: `tag`, `nonce`, `expires`, `created`, `keyid`, `alg`
 //! - ✅ Replay attack prevention (unique nonce per request)
 //! - ✅ Signature expiration (8-minute maximum window)
@@ -213,7 +217,7 @@
 //! - ✅ Input validation (URL sanitization, consumer ID format)
 //!
 //! **TAP Components**:
-//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519
+//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519 or RSA-PSS-SHA256
 //! - ✅ Public Key Directory (JWKS at `/.well-known/http-message-signatures-directory`)
 //! - ✅ ID Token (JWT) generation for consumer authentication
 //! - ✅ Agentic Consumer Recognition Object (ACRO)
@@ -251,7 +255,7 @@
 //! ```rust
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
-//!     BridgeError,
+//!     BridgeError, DefaultMerchant,
 //!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
@@ -259,6 +263,7 @@
 //! # async fn example() {
 //! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
 //! let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+//! let merchant = DefaultMerchant::new();
 //!
 //! let params = CheckoutParams {
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
@@ -273,7 +278,7 @@
 //!     },
 //! };
 //!
-//! match checkout_with_tap(&signer, params).await {
+//! match checkout_with_tap(&signer, &merchant, params).await {
 //!     Ok(result) => println!("Success: {}", result.status),
 //!     Err(BridgeError::InvalidMerchantUrl(msg)) => {
 //!         eprintln!("Invalid URL: {}", msg);

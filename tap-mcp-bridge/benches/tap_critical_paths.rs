@@ -18,7 +18,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use tap_mcp_bridge::{
     BridgeError,
     tap::{
-        InteractionType, RequestTarget, TapSigner, TapVerifier,
+        AgentSigningKey, InteractionType, RequestTarget, TapSigner, TapVerifier,
         acro::{ContextualData, DeviceData},
         apc::{Apc, CardData, PaymentMethod, RsaPublicKey},
         jwk::Jwk,
@@ -112,6 +112,18 @@ fn bench_replay_cache(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_rsa_pss(c: &mut Criterion) {
+    let der = PrivateDecryptingKey::generate(KeySize::Rsa2048).expect("RSA key");
+    let der = der.as_der().expect("export private key");
+    let key = AgentSigningKey::rsa_pss_from_pkcs8_der(der.as_ref()).expect("load private key");
+    let signer = TapSigner::from_key(key, "bench-agent", "https://agent.example.com");
+    let target = target();
+
+    c.bench_function("rsa_pss_sign", |b| {
+        b.iter(|| sign(&signer, &target, black_box(BODY)));
+    });
+}
+
 fn bench_jwk(c: &mut Criterion) {
     let key = signing_key().verifying_key();
     c.bench_function("jwk/thumbprint", |b| {
@@ -176,7 +188,7 @@ fn bench_apc(c: &mut Criterion) {
     });
 
     let jwe = card.encrypt(&merchant_key).expect("JWE");
-    let key = signing_key();
+    let key = AgentSigningKey::from(signing_key());
     c.bench_function("apc/sign_and_serialize", |b| {
         b.iter(|| {
             let apc = Apc::create(NONCE, black_box(&jwe), "bench-kid", &key).expect("APC");
@@ -189,6 +201,7 @@ criterion_group!(
     benches,
     bench_http_signatures,
     bench_replay_cache,
+    bench_rsa_pss,
     bench_jwk,
     bench_id_token_and_acro,
     bench_apc

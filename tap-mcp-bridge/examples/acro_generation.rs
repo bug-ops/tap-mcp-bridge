@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("   Nonce: {}", acro.nonce);
     println!("   ID Token: {}...", &acro.id_token[..50]);
     println!("   Kid (Key ID): {}", acro.kid);
-    println!("   Algorithm: {}", acro.alg);
+    println!("   Algorithm: {}", acro.alg.as_str());
     println!("   Country: {}", acro.contextual_data.country_code);
     println!("   ZIP: {}", acro.contextual_data.zip);
     println!("   Signature: {}...\n", &acro.signature[..40]);

@@ -48,8 +48,7 @@ pub trait MerchantApi: Send + Sync {
 
     /// Returns the credentials the bridge must attach to requests for this merchant.
     ///
-    /// Only product requests (`get_products_with` and `get_product_with`) attach them; cart,
-    /// order, payment and subscription requests carry TAP signatures alone.
+    /// Every [`mcp`](crate::mcp) tool attaches them to the requests it sends for this merchant.
     ///
     /// `None` means the merchant needs no authentication beyond TAP signatures. The credentials
     /// are only sent to a request URL with the origin of the merchant's configured `base_url`.

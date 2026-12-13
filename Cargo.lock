@@ -2264,6 +2264,7 @@ name = "tap-mcp-server"
 version = "0.3.3"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hex",
  "rmcp",
@@ -2275,6 +2276,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

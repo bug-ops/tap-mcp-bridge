@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- All MCP tool functions take a `merchant: &impl MerchantApi` argument; `get_products_with` and `get_product_with` are removed (#391)
+- `DefaultMerchant::with_config` returns `Result` and validates the configuration (#391)
+- `get_products` reads `per_page` instead of `perPage` from the merchant response (#391)
+- Merchant credential `env_var` names starting with `TAP_` are rejected (#391)
+- `Acro::create`, `Apc::create` and `IdToken::create` take `&AgentSigningKey`; `Acro::alg` and `Apc::alg` are `SignatureAlgorithm` (#388)
+- `Jwk` has `key: JwkKey` in place of `kty`/`crv`/`x`, and `alg` is optional; a JWKS with other key types or algorithms no longer deserializes (#388)
 - Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#383)
 - Signatures cover `@query` and a non-default port in `@authority` (#383)
 - `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget` (#383)
@@ -26,10 +32,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS` and rate limits merchant tools (#391)
+- `SignatureAlgorithm` implements `FromStr` (#388)
+- RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#388)
 - Critical path benchmarks and `cargo make mutants` (#246, #249) (#370)
 
 ### Fixed
 
+- Concurrent calls are no longer rate limited while tokens remain (#391)
+- Merchant configuration errors no longer echo a malformed `env_var` value (#391)
+- `pagination` in the example merchant TOML files was parsed as a response field mapping (#391)
+- A non-UTF-8 `TAP_SIGNING_KEY` is no longer echoed in the startup error (#388)
 - Signatures and requests include the merchant base path (#383)
 - `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
 - `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231) (#370)
@@ -51,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Merchant credentials are attached to every tool request, only to the configured origin; `TAP_ALLOW_LOOPBACK=1` also applies to merchant config validation (#391)
+- The minimum `aws-lc-rs` version is 1.19 (#388)
 - The replay cache sweep visits only expired nonces (#383)
 - All GitHub Actions are pinned to full commit SHAs (#375)
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)

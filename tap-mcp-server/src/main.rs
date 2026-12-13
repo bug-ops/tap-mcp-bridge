@@ -8,11 +8,21 @@
 //! The server is configured via environment variables:
 //! - `TAP_AGENT_ID`: Agent identifier (required, alphanumeric + `-_`, max 64 chars)
 //! - `TAP_AGENT_DIRECTORY`: Agent directory URL (required, must be HTTPS)
-//! - `TAP_SIGNING_KEY`: Ed25519 private key in hex format (required, 64 hex chars). Must have
-//!   actual entropy — placeholder seeds whose 32 decoded bytes are all identical (e.g. all `0x00`,
-//!   all `0xff`) are rejected since they yield a publicly-known keypair. Generate with `openssl
-//!   rand -hex 32`.
+//! - `TAP_SIGNING_ALGORITHM`: `ed25519` (default) or `rsa-pss-sha256`
+//! - `TAP_SIGNING_KEY`: private key (required), encoded as the algorithm requires:
+//!   - `ed25519`: 64 hex chars. Must have actual entropy — placeholder seeds whose 32 decoded bytes
+//!     are all identical (e.g. all `0x00`, all `0xff`) are rejected since they yield a
+//!     publicly-known keypair. Generate with `openssl rand -hex 32`.
+//!   - `rsa-pss-sha256`: standard base64, on one line, of an unencrypted PKCS#8 DER RSA private key
+//!     of 2048 to 8192 bits. Generate with `openssl genpkey -algorithm RSA -pkeyopt
+//!     rsa_keygen_bits:2048 | openssl pkcs8 -topk8 -nocrypt -outform DER | openssl base64 -A`.
 //! - `RUST_LOG`: Log level (optional, default: "info")
+//! - `TAP_MERCHANT_CONFIGS`: merchant TOML files (optional), separated like `PATH`. A tool call
+//!   uses the file whose `base_url` has the origin of its `merchant_url`, including that file's
+//!   credentials; any other URL is called without credentials. Each file needs its own `base_url`
+//!   origin, otherwise the server does not start.
+//!
+//! All merchant tools share one rate limit of 10 calls per second with a burst of 5.
 //!
 //! # Example
 //!
@@ -31,12 +41,15 @@
     reason = "Transitive dependency version conflicts from rmcp and reqwest"
 )]
 
+mod merchants;
 mod observability;
 
-use std::{env, sync::Arc, time::Instant};
+use std::{env, ffi::OsString, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
+use merchants::MerchantRegistry;
 use observability::{HealthCheck, HealthReport, LogFormat};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -52,6 +65,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use tap_mcp_bridge::{
+    DefaultMerchant,
     mcp::{
         BrowseParams, CheckoutParams, browse_merchant,
         cart::{
@@ -65,23 +79,20 @@ use tap_mcp_bridge::{
         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
         products::{GetProductParams, GetProductsParams, get_product, get_products},
     },
-    tap::TapSigner,
+    tap::{AgentSigningKey, SignatureAlgorithm, TapSigner},
 };
 use tracing::{error, info, instrument};
+use zeroize::Zeroizing;
 
 /// Configuration for TAP-MCP server loaded from environment variables.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Config {
     /// Agent identifier (alphanumeric + `-_`, max 64 chars)
     agent_id: String,
     /// Agent directory URL (must be HTTPS)
     agent_directory: String,
-    /// Ed25519 signing key in hex format (64 hex chars = 32 bytes).
-    ///
-    /// Must have real entropy — placeholder seeds whose decoded bytes are all
-    /// identical (all-zero, all-ones, etc.) yield a publicly-known keypair and
-    /// are rejected by `validate_signing_key`. Generate with `openssl rand -hex 32`.
-    signing_key_hex: String,
+    /// Private key from `TAP_SIGNING_KEY`, loaded for `TAP_SIGNING_ALGORITHM`
+    signing_key: AgentSigningKey,
 }
 
 impl Config {
@@ -105,15 +116,56 @@ impl Config {
         // Validate agent_directory is HTTPS
         Self::validate_agent_directory(&agent_directory)?;
 
-        let signing_key_hex = env::var("TAP_SIGNING_KEY").context(
-            "TAP_SIGNING_KEY environment variable is required. Example: export \
-             TAP_SIGNING_KEY='0123456789abcdef...' (64 hex chars)",
-        )?;
+        let algorithm = Self::parse_signing_algorithm(env::var_os("TAP_SIGNING_ALGORITHM"))?;
 
-        // Validate signing key format
-        Self::validate_signing_key(&signing_key_hex)?;
+        // Not `env::var`: its error quotes the whole value.
+        let signing_key = env::var_os("TAP_SIGNING_KEY")
+            .context(
+                "TAP_SIGNING_KEY environment variable is required: 64 hex chars for ed25519, or \
+                 base64 PKCS#8 DER for rsa-pss-sha256",
+            )?
+            .into_string()
+            .ok()
+            .context("TAP_SIGNING_KEY must be valid UTF-8")?;
+        let signing_key = Self::load_signing_key(algorithm, &signing_key)?;
 
-        Ok(Self { agent_id, agent_directory, signing_key_hex })
+        Ok(Self { agent_id, agent_directory, signing_key })
+    }
+
+    /// Parses `TAP_SIGNING_ALGORITHM`, Ed25519 when unset.
+    ///
+    /// The rejected value is not echoed, in case the key was put in this variable.
+    fn parse_signing_algorithm(value: Option<OsString>) -> Result<SignatureAlgorithm> {
+        let Some(value) = value else {
+            return Ok(SignatureAlgorithm::Ed25519);
+        };
+        value
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .context("TAP_SIGNING_ALGORITHM must be 'ed25519' or 'rsa-pss-sha256'")
+    }
+
+    /// Loads the private key in the encoding of `algorithm`. Errors never contain the value.
+    fn load_signing_key(algorithm: SignatureAlgorithm, value: &str) -> Result<AgentSigningKey> {
+        match algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                Self::validate_signing_key(value)?;
+                let bytes = hex::decode(value).ok().map(Zeroizing::new);
+                let seed = bytes
+                    .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+                    .map(Zeroizing::new)
+                    .context("TAP_SIGNING_KEY must decode to exactly 32 bytes")?;
+                Ok(SigningKey::from_bytes(&seed).into())
+            }
+            SignatureAlgorithm::RsaPssSha256 => {
+                const EXPECTED: &str = "TAP_SIGNING_KEY must be standard base64, on one line, of \
+                                        an unencrypted PKCS#8 DER RSA private key of 2048 to 8192 \
+                                        bits";
+                // The decoder's error would quote a character of the key.
+                let der = Zeroizing::new(STANDARD.decode(value).ok().context(EXPECTED)?);
+                AgentSigningKey::rsa_pss_from_pkcs8_der(&der).context(EXPECTED)
+            }
+        }
     }
 
     /// Validates agent ID format (alphanumeric + `-_`, 1-64 chars).
@@ -237,9 +289,9 @@ impl Config {
             bail!("TAP_SIGNING_KEY must contain only hexadecimal characters (0-9, a-f, A-F)");
         }
 
-        let bytes = hex::decode(key_hex).context(
+        let bytes = Zeroizing::new(hex::decode(key_hex).context(
             "TAP_SIGNING_KEY failed to hex-decode after passing length and alphabet checks",
-        )?;
+        )?);
 
         if let Some((&first, rest)) = bytes.split_first()
             && rest.iter().all(|&b| b == first)
@@ -253,32 +305,6 @@ impl Config {
 
         Ok(())
     }
-}
-
-/// Creates TAP signer from configuration.
-///
-/// Parses the hex-encoded signing key and creates a `TapSigner` instance.
-///
-/// # Errors
-///
-/// Returns error if signing key parsing fails.
-fn create_signer(config: &Config) -> Result<TapSigner> {
-    // Parse hex key to bytes
-    let key_bytes = hex::decode(&config.signing_key_hex).context(
-        "Failed to decode TAP_SIGNING_KEY as hexadecimal. Ensure it contains only 0-9, a-f \
-         characters",
-    )?;
-
-    // Convert to fixed-size array
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("TAP_SIGNING_KEY must decode to exactly 32 bytes"))?;
-
-    // Create signing key
-    let signing_key = SigningKey::from_bytes(&key_array);
-
-    // Create TAP signer
-    Ok(TapSigner::new(signing_key, &config.agent_id, &config.agent_directory))
 }
 
 /// Consumer context accepted by the tools that send an ACRO (mirrors
@@ -601,6 +627,8 @@ pub struct TapMcpServer {
     start_time: Arc<Instant>,
     /// Agent ID for health reporting
     agent_id: Arc<str>,
+    /// Merchant configurations and the rate limit shared by all merchant tools
+    merchants: Arc<MerchantRegistry>,
 }
 
 impl std::fmt::Debug for TapMcpServer {
@@ -610,6 +638,7 @@ impl std::fmt::Debug for TapMcpServer {
             .field("tool_router", &"[ToolRouter]")
             .field("start_time", &self.start_time)
             .field("agent_id", &self.agent_id)
+            .field("merchants", &self.merchants)
             .finish()
     }
 }
@@ -617,13 +646,22 @@ impl std::fmt::Debug for TapMcpServer {
 #[tool_router]
 impl TapMcpServer {
     /// Creates a new TAP-MCP server with the given signer and agent ID.
-    fn new(signer: TapSigner, agent_id: &str) -> Self {
+    fn new(signer: TapSigner, agent_id: &str, merchants: MerchantRegistry) -> Self {
         Self {
             signer: Arc::new(signer),
             tool_router: Self::tool_router(),
             start_time: Arc::new(Instant::now()),
             agent_id: Arc::from(agent_id),
+            merchants: Arc::new(merchants),
         }
+    }
+
+    /// [`MerchantRegistry::admit`] with the refusal as an MCP error.
+    async fn admit(&self, merchant_url: &str) -> Result<&DefaultMerchant, McpError> {
+        self.merchants
+            .admit(merchant_url)
+            .await
+            .map_err(|e| McpError::invalid_request(e.to_string(), None))
     }
 
     /// Execute a payment checkout with TAP authentication
@@ -646,10 +684,12 @@ impl TapMcpServer {
         };
 
         // Execute checkout
-        let result = checkout_with_tap(&self.signer, checkout_params).await.map_err(|e| {
-            error!(error = %e, "checkout failed");
-            McpError::invalid_request(format!("Checkout failed: {e}"), None)
-        })?;
+        let merchant = self.admit(&checkout_params.merchant_url).await?;
+        let result =
+            checkout_with_tap(&self.signer, merchant, checkout_params).await.map_err(|e| {
+                error!(error = %e, "checkout failed");
+                McpError::invalid_request(format!("Checkout failed: {e}"), None)
+            })?;
 
         info!(status = %result.status, "checkout completed successfully");
 
@@ -679,7 +719,8 @@ impl TapMcpServer {
         };
 
         // Execute browse
-        let result = browse_merchant(&self.signer, browse_params).await.map_err(|e| {
+        let merchant = self.admit(&browse_params.merchant_url).await?;
+        let result = browse_merchant(&self.signer, merchant, browse_params).await.map_err(|e| {
             error!(error = %e, "browse failed");
             McpError::invalid_request(format!("Browse failed: {e}"), None)
         })?;
@@ -712,7 +753,8 @@ impl TapMcpServer {
             per_page: params.0.per_page,
         };
 
-        let catalog = get_products(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let catalog = get_products(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_products failed");
             McpError::invalid_request(format!("get_products failed: {e}"), None)
         })?;
@@ -739,7 +781,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let product = get_product(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let product = get_product(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_product failed");
             McpError::invalid_request(format!("get_product failed: {e}"), None)
         })?;
@@ -768,7 +811,8 @@ impl TapMcpServer {
             quantity: params.0.quantity,
         };
 
-        let cart = add_to_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = add_to_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "add_to_cart failed");
             McpError::invalid_request(format!("add_to_cart failed: {e}"), None)
         })?;
@@ -795,7 +839,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let cart = get_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = get_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_cart failed");
             McpError::invalid_request(format!("get_cart failed: {e}"), None)
         })?;
@@ -823,7 +868,8 @@ impl TapMcpServer {
             quantity: params.0.quantity,
         };
 
-        let cart = update_cart_item(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = update_cart_item(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "update_cart_item failed");
             McpError::invalid_request(format!("update_cart_item failed: {e}"), None)
         })?;
@@ -851,7 +897,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let cart = remove_from_cart(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let cart = remove_from_cart(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "remove_from_cart failed");
             McpError::invalid_request(format!("remove_from_cart failed: {e}"), None)
         })?;
@@ -881,7 +928,8 @@ impl TapMcpServer {
             promo_code: params.0.promo_code,
         };
 
-        let order = create_order(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let order = create_order(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "create_order failed");
             McpError::invalid_request(format!("create_order failed: {e}"), None)
         })?;
@@ -908,7 +956,8 @@ impl TapMcpServer {
             context: params.0.context.into(),
         };
 
-        let order = get_order(&self.signer, lib_params).await.map_err(|e| {
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let order = get_order(&self.signer, merchant, lib_params).await.map_err(|e| {
             error!(error = %e, "get_order failed");
             McpError::invalid_request(format!("get_order failed: {e}"), None)
         })?;
@@ -939,10 +988,13 @@ impl TapMcpServer {
             merchant_public_key_pem: params.0.merchant_public_key_pem,
         };
 
-        let result = process_payment_rate_limited(&self.signer, lib_params).await.map_err(|e| {
-            error!(error = %e, "process_payment failed");
-            McpError::invalid_request(format!("process_payment failed: {e}"), None)
-        })?;
+        let merchant = self.admit(&lib_params.merchant_url).await?;
+        let result = process_payment_rate_limited(&self.signer, merchant, lib_params)
+            .await
+            .map_err(|e| {
+                error!(error = %e, "process_payment failed");
+                McpError::invalid_request(format!("process_payment failed: {e}"), None)
+            })?;
 
         let json = serde_json::to_string(&result).map_err(|e| {
             McpError::internal_error(format!("payment result serialization failed: {e}"), None)
@@ -964,10 +1016,11 @@ impl TapMcpServer {
         let mut checks = Vec::new();
 
         // Check 1: Signing key loaded
-        checks.push(HealthCheck::pass_with_message(
-            "signing_key",
-            "Ed25519 signing key loaded successfully",
-        ));
+        let key_loaded = match self.signer.algorithm() {
+            SignatureAlgorithm::Ed25519 => "Ed25519 signing key loaded successfully",
+            SignatureAlgorithm::RsaPssSha256 => "RSA-PSS signing key loaded successfully",
+        };
+        checks.push(HealthCheck::pass_with_message("signing_key", key_loaded));
 
         // Check 2: JWKS generation
         match self.signer.generate_jwks().to_json() {
@@ -1062,13 +1115,15 @@ async fn main() -> Result<()> {
     info!(agent_directory = %config.agent_directory, "Agent Directory");
     info!("Signing key: [REDACTED]");
 
-    // Create TAP signer
-    let signer = create_signer(&config).context("Failed to create TAP signer")?;
+    let merchants =
+        MerchantRegistry::from_env().context("Failed to load merchant configurations")?;
 
-    info!("TAP signer created successfully");
+    let signer = TapSigner::from_key(config.signing_key, &config.agent_id, &config.agent_directory);
+
+    info!(algorithm = signer.algorithm().as_str(), "TAP signer created successfully");
 
     // Create server with tools
-    let server = TapMcpServer::new(signer, &config.agent_id);
+    let server = TapMcpServer::new(signer, &config.agent_id, merchants);
 
     let tool_names: Vec<String> =
         server.tool_router.list_all().into_iter().map(|t| t.name.into_owned()).collect();
@@ -1220,35 +1275,46 @@ mod tests {
         assert!(msg.contains("0xab"), "expected byte value in diagnostic, got: {msg}");
     }
 
-    #[test]
-    fn test_create_signer_with_valid_key() {
-        let config = Config {
-            agent_id: "test-agent".to_owned(),
-            agent_directory: "https://agent.example.com".to_owned(),
-            signing_key_hex: "abcdef0123456789".repeat(4),
-        };
-
-        let result = create_signer(&config);
-        assert!(result.is_ok());
+    /// A fresh seed in the hex form of `TAP_SIGNING_KEY`.
+    fn random_hex_seed() -> String {
+        format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
     }
 
     #[test]
-    fn test_create_signer_with_invalid_key() {
-        let config = Config {
-            agent_id: "test-agent".to_owned(),
-            agent_directory: "https://agent.example.com".to_owned(),
-            signing_key_hex: "not-hex".to_owned(),
-        };
+    fn test_load_signing_key_with_valid_seed() {
+        let key =
+            Config::load_signing_key(SignatureAlgorithm::Ed25519, &random_hex_seed()).unwrap();
+        assert_eq!(key.algorithm(), SignatureAlgorithm::Ed25519);
+    }
 
-        let result = create_signer(&config);
-        assert!(result.is_err());
+    #[test]
+    fn test_load_signing_key_rejects_wrong_encodings() {
+        let hex_seed = random_hex_seed();
+        assert!(Config::load_signing_key(SignatureAlgorithm::Ed25519, "not-hex").is_err());
+        for value in ["", "not base64!", &hex_seed] {
+            let err =
+                Config::load_signing_key(SignatureAlgorithm::RsaPssSha256, value).unwrap_err();
+            assert!(format!("{err:#}").contains("PKCS#8"), "{err:#}");
+        }
+    }
+
+    #[test]
+    fn test_parse_signing_algorithm() {
+        let parse = |value: &str| Config::parse_signing_algorithm(Some(value.into()));
+        assert_eq!(Config::parse_signing_algorithm(None).unwrap(), SignatureAlgorithm::Ed25519);
+        assert_eq!(parse("ed25519").unwrap(), SignatureAlgorithm::Ed25519);
+        assert_eq!(parse("rsa-pss-sha256").unwrap(), SignatureAlgorithm::RsaPssSha256);
+        for value in ["", "rsa", "RS256", "PS256", "RSA-PSS-SHA256"] {
+            let err = parse(value).unwrap_err().to_string();
+            assert!(err.contains("'ed25519' or 'rsa-pss-sha256'"), "{err}");
+        }
     }
 
     #[test]
     fn test_get_info_reports_binary_identity() {
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let info = server.get_info().server_info;
         assert_eq!(info.name, env!("CARGO_PKG_NAME"));
@@ -1263,7 +1329,7 @@ mod tests {
         // MCP argument shape. Empty struct must produce `{"type":"object"}`.
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let tools = server.tool_router.list_all();
         let verify = tools.iter().find(|t| t.name == "verify_agent_identity").expect("tool listed");
@@ -1277,7 +1343,7 @@ mod tests {
         // exposed by the library, not just the original three.
         let signing_key = SigningKey::from_bytes(&[1u8; 32]);
         let signer = TapSigner::new(signing_key, "test-agent", "https://agent.example.com");
-        let server = TapMcpServer::new(signer, "test-agent");
+        let server = TapMcpServer::new(signer, "test-agent", MerchantRegistry::default());
 
         let mut names: Vec<String> =
             server.tool_router.list_all().into_iter().map(|t| t.name.into_owned()).collect();

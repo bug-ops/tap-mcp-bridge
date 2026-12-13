@@ -11,6 +11,10 @@ base_url = "https://api.example-merchant.com"
 # Optional API prefix (prepended to all endpoints)
 # api_prefix = "/api/v1"
 
+# Pagination Style
+# Options: page_based (default), offset_based, cursor_based
+pagination = "page_based"
+
 # Endpoint Configuration
 # All endpoints are optional - defaults shown below
 [endpoints]
@@ -41,20 +45,17 @@ checkout = "/checkout"
 # price = "price"
 # items = "items"
 
-# Pagination Style
-# Options: page_based (default), offset_based, cursor_based
-pagination = "page_based"
-
 # Authentication (optional)
 # Supported types: api_key, bearer
+# Environment variable names starting with TAP_ are reserved and rejected.
 
 # Example: API Key authentication
 # [auth]
 # type = "api_key"
 # header = "X-API-Key"
-# env_var = "TAP_MERCHANT_API_KEY"
+# env_var = "MERCHANT_API_KEY"
 
 # Example: Bearer token authentication
 # [auth]
 # type = "bearer"
-# env_var = "TAP_MERCHANT_TOKEN"
+# env_var = "MERCHANT_TOKEN"

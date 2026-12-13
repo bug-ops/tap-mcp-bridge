@@ -17,7 +17,7 @@ use tap_mcp_bridge::{
         cart::{AddToCartParams, add_to_cart, get_cart},
         checkout_with_tap,
         context::ConsumerContext,
-        products::{get_product_with, get_products_with},
+        products::{get_product, get_products},
     },
     merchant::{AuthConfig, DefaultMerchant, MerchantConfig},
     tap::{InteractionType, RequestTarget, TapSigner},
@@ -78,7 +78,7 @@ async fn test_checkout_with_invalid_url() {
         },
     };
 
-    let result = checkout_with_tap(&signer, params).await;
+    let result = checkout_with_tap(&signer, &DefaultMerchant::new(), params).await;
 
     assert!(result.is_err(), "checkout with HTTP URL should fail");
 }
@@ -101,7 +101,7 @@ async fn test_checkout_params_validation() {
         },
     };
 
-    let result = checkout_with_tap(&signer, params).await;
+    let result = checkout_with_tap(&signer, &DefaultMerchant::new(), params).await;
 
     assert!(result.is_err(), "checkout with invalid URL should fail");
 }
@@ -123,7 +123,7 @@ fn in_loopback_child(test: &str) -> bool {
         .args([test, "--exact", "--nocapture"])
         .env(LOOPBACK_CHILD, "1")
         .env("TAP_ALLOW_LOOPBACK", "1")
-        .env("TAP_INTEGRATION_SECRET", SECRET)
+        .env("MERCHANT_INTEGRATION_SECRET", SECRET)
         .env("NO_PROXY", "127.0.0.1")
         .output()
         .expect("run child test");
@@ -194,9 +194,11 @@ fn test_checkout_and_browse_ignore_unusable_success_bodies() {
             BrowseParams { merchant_url: url, consumer_id: "user-123".into(), context: context() };
 
         runtime
-            .block_on(checkout_with_tap(&signer, checkout))
+            .block_on(checkout_with_tap(&signer, &DefaultMerchant::new(), checkout))
             .expect("accepted checkout");
-        runtime.block_on(browse_merchant(&signer, browse)).expect("accepted browse");
+        runtime
+            .block_on(browse_merchant(&signer, &DefaultMerchant::new(), browse))
+            .expect("accepted browse");
     }
 
     let cart = |currency: &str| {
@@ -214,7 +216,9 @@ fn test_checkout_and_browse_ignore_unusable_success_bodies() {
             variant_id: None,
             quantity: 1,
         };
-        let error = runtime.block_on(add_to_cart(&signer, params)).expect_err("unreadable");
+        let error = runtime
+            .block_on(add_to_cart(&signer, &DefaultMerchant::new(), params))
+            .expect_err("unreadable");
         assert_matches!(error, BridgeError::AcceptedResponseUnreadable, "{error:?}");
         assert!(error.to_string().contains("do not retry"), "{error}");
         assert!(!error.to_string().contains("USDC"), "{error}");
@@ -230,13 +234,13 @@ fn test_parse_errors_do_not_quote_an_echoed_credential() {
 
     let echo = format!(r#""Bearer {SECRET}""#);
     let url = merchant_answering(echo.len(), echo);
-    // `with_config` skips validation, the only way to configure a plain HTTP loopback origin.
     let merchant = DefaultMerchant::with_config(MerchantConfig {
         name: "M".into(),
         base_url: url.clone(),
-        auth: Some(AuthConfig::Bearer { env_var: "TAP_INTEGRATION_SECRET".into() }),
+        auth: Some(AuthConfig::Bearer { env_var: "MERCHANT_INTEGRATION_SECRET".into() }),
         ..MerchantConfig::default()
-    });
+    })
+    .expect("loopback merchant config");
     let signer = TapSigner::new(
         SigningKey::from_bytes(&[1u8; 32]),
         "test-agent",
@@ -265,9 +269,9 @@ fn test_parse_errors_do_not_quote_an_echoed_credential() {
         let cart =
             serde_json::from_value(params(serde_json::json!({"cart_id": "c1"}))).expect("params");
         [
-            get_products_with(&signer, &merchant, list).await.expect_err("list"),
-            get_product_with(&signer, &merchant, single).await.expect_err("single"),
-            get_cart(&signer, cart).await.expect_err("cart"),
+            get_products(&signer, &merchant, list).await.expect_err("list"),
+            get_product(&signer, &merchant, single).await.expect_err("single"),
+            get_cart(&signer, &DefaultMerchant::new(), cart).await.expect_err("cart"),
         ]
     });
 

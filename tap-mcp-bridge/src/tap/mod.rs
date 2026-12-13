@@ -6,9 +6,9 @@
 //! # Protocol Overview
 //!
 //! TAP uses [RFC 9421 HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html)
-//! with Ed25519 keys to authenticate requests. Each request includes:
+//! with Ed25519 or RSA-PSS keys to authenticate requests. Each request includes:
 //!
-//! - **Signature**: Base64-encoded Ed25519 signature
+//! - **Signature**: Base64-encoded signature
 //! - **Signature-Input**: Metadata about signed components and parameters
 //! - **Signature-Agent**: URL of agent directory (for public key discovery)
 //! - **Content-Digest**: SHA-256 hash of request body
@@ -35,7 +35,7 @@
 //! - `expires`: Signature expiration (created + 480 seconds max)
 //! - `nonce`: Unique UUID v4 for replay attack prevention
 //! - `keyid`: JWK thumbprint (RFC 7638) for public key identification
-//! - `alg`: Signature algorithm (ed25519)
+//! - `alg`: Signature algorithm (`ed25519` or `rsa-pss-sha256`, see [`SignatureAlgorithm`])
 //! - `tag`: Interaction type (`agent-browser-auth` or `agent-payer-auth`)
 //!
 //! # Examples
@@ -79,7 +79,8 @@
 //!
 //! # Security Considerations
 //!
-//! - **Key Management**: Protect Ed25519 private keys (use HSM in production)
+//! - **Key Management**: Protect the agent's private key (use HSM in production)
+//! - **Not Post-Quantum**: neither Ed25519 nor RSA-PSS resists a quantum adversary
 //! - **Replay Attack Prevention**: Each signature includes unique nonce (UUID v4)
 //! - **Timestamp Validation**: Signatures expire after 8 minutes (TAP requirement)
 //! - **Nonce Tracking**: Merchants must reject duplicate nonces within 8-minute window
@@ -145,7 +146,7 @@
 //! # TAP Compliance
 //!
 //! This implementation satisfies the following TAP specification requirements:
-//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519
+//! - ✅ RFC 9421 HTTP Message Signatures with Ed25519 or RSA-PSS-SHA256
 //! - ✅ Interaction type tags (agent-browser-auth, agent-payer-auth)
 //! - ✅ Nonce generation for replay protection
 //! - ✅ Timestamp expiration (8-minute maximum window)
@@ -160,9 +161,7 @@
 //! This implementation satisfies all TAP specification requirements for secure
 //! agent-to-merchant authentication and payment processing.
 
-use ed25519_dalek::SigningKey;
 use serde::Serialize;
-use signature::Signer;
 
 use crate::error::{BridgeError, Result};
 
@@ -198,12 +197,21 @@ fn canonical_json<T: Serialize>(object: &str, unsigned: &T) -> Result<String> {
         .map_err(|e| BridgeError::CryptoError(format!("{object} JSON serialization failed: {e}")))
 }
 
-/// Signs a signature base with Ed25519 and encodes it as unpadded base64url.
-fn sign_base(base: &str, signing_key: &SigningKey) -> String {
-    base64::Engine::encode(
+/// Signs the canonical JSON of an ACRO or APC and encodes it as unpadded base64url.
+fn sign_base(base: &str, signing_key: &AgentSigningKey) -> Result<String> {
+    let signature = signing_key.sign(base.as_bytes(), SigningProfile::MessageSignature)?;
+    Ok(base64::Engine::encode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-        signing_key.sign(base.as_bytes()).to_bytes(),
-    )
+        signature,
+    ))
+}
+
+/// A fresh Ed25519 key, so that tests hold no key literal.
+#[cfg(test)]
+pub(crate) fn test_signing_key() -> ed25519_dalek::SigningKey {
+    let random =
+        aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new()).expect("system random");
+    ed25519_dalek::SigningKey::from_bytes(&random.expose())
 }
 
 pub mod acro;
@@ -211,10 +219,13 @@ pub mod apc;
 pub mod jwe;
 pub mod jwk;
 pub mod jwt;
+mod key;
 pub mod signer;
 mod target;
 pub mod verifier;
 
+pub(crate) use key::SigningProfile;
+pub use key::{AgentSigningKey, SignatureAlgorithm};
 pub use signer::{InteractionType, TapSigner};
 pub use target::RequestTarget;
 #[cfg(test)]

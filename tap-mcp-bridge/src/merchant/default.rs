@@ -28,7 +28,7 @@ impl DefaultMerchant {
     /// Creates a new default merchant with standard configuration.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_config(MerchantConfig::default())
+        Self::from_validated(MerchantConfig::default())
     }
 
     /// Creates a merchant from TOML configuration.
@@ -39,8 +39,7 @@ impl DefaultMerchant {
     pub fn from_toml(toml_str: &str) -> Result<Self> {
         let config: MerchantConfig = toml::from_str(toml_str)
             .map_err(|e| BridgeError::InvalidInput(format!("invalid TOML config: {e}")))?;
-        config.validate()?;
-        Ok(Self::with_config(config))
+        Self::with_config(config)
     }
 
     /// Creates a merchant from configuration file path.
@@ -55,8 +54,28 @@ impl DefaultMerchant {
     }
 
     /// Creates a merchant with the given configuration.
-    #[must_use]
-    pub fn with_config(config: MerchantConfig) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns `BridgeError::MerchantConfigError` if [`MerchantConfig::validate`] rejects the
+    /// configuration, so that a merchant built in code obeys the same rules as one loaded from
+    /// TOML.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tap_mcp_bridge::merchant::{DefaultMerchant, MerchantConfig};
+    ///
+    /// let config =
+    ///     MerchantConfig { base_url: "https://api.example.com".to_owned(), ..Default::default() };
+    /// assert!(DefaultMerchant::with_config(config).is_ok());
+    /// ```
+    pub fn with_config(config: MerchantConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self::from_validated(config))
+    }
+
+    fn from_validated(config: MerchantConfig) -> Self {
         let endpoint_resolver = ConfigurableEndpointResolver::new(&config.endpoints);
         let field_mapper = ConfigurableFieldMapper::new(&config.field_mappings);
         Self { config, endpoint_resolver, field_mapper }
@@ -169,8 +188,13 @@ mod tests {
             ..Default::default()
         };
 
-        let merchant = DefaultMerchant::with_config(config);
+        let merchant = DefaultMerchant::with_config(config).unwrap();
         assert_eq!(merchant.config().name, "Custom Merchant");
+    }
+
+    #[test]
+    fn test_builtin_config_is_valid() {
+        assert!(MerchantConfig::default().validate().is_ok());
     }
 
     #[test]
@@ -342,7 +366,7 @@ mod tests {
             base_url: "https://test.com".to_owned(),
             ..Default::default()
         };
-        let merchant = DefaultMerchant::with_config(config.clone());
+        let merchant = DefaultMerchant::with_config(config.clone()).unwrap();
 
         assert_eq!(merchant.config().name, "Test Config");
         assert_eq!(merchant.config().base_url, "https://test.com");

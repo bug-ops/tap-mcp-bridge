@@ -117,6 +117,8 @@ fn test_process_payment_tool_is_rate_limited_per_consumer() {
     }
     let response = call_payment(&mut server, true);
     assert!(response.contains("Rate limit"), "{response}");
+    // Only the per-consumer limiter rejects from inside the tool; the server-wide one does not.
+    assert!(response.contains("process_payment failed"), "{response}");
 }
 
 #[test]
@@ -273,7 +275,7 @@ fn catalog_and_cart_cases() -> Vec<ToolCase> {
         case(
             "get_products",
             json!({"category": "books", "search": "rust", "page": 3, "per_page": 7}),
-            &json!({"products": [product], "total": 1, "page": 3, "perPage": 7}),
+            &json!({"products": [product], "total": 1, "page": 3, "per_page": 7}),
             ("GET", "/products", "category=books&search=rust&page=3&per_page=7"),
             None,
             "product-marker",
@@ -365,8 +367,9 @@ fn order_and_payment_cases() -> Vec<ToolCase> {
 
 #[test]
 fn test_every_merchant_tool_sends_its_arguments_and_returns_the_answer() {
-    let mut server = Server::start();
     for case in catalog_and_cart_cases().into_iter().chain(order_and_payment_cases()) {
+        // One server per tool keeps the calls outside the server-wide rate limit.
+        let mut server = Server::start();
         let tool = case.tool;
         let merchant = Merchant::start(case.response.to_string());
         let mut arguments = case.arguments;

@@ -25,7 +25,7 @@ Living index of specs under `specs/`. Two categories of spec live here:
 | [006](006-incomplete-redirect-fix/spec.md) | #145 missed `mcp::tools::HTTP_CLIENT`; redirect leak persists for `browse_merchant` + `checkout_with_tap` | P1 | Resolved (#147, includes shared `tap_http_client_builder()` factory) | Cycle 16, 2026-05-01 |
 | [007](007-weak-signing-keys-accepted/spec.md) | `TAP_SIGNING_KEY` validator accepts all-zero / all-ones / low-entropy seeds | P2 | Resolved (#151, all-byte-equal rejection per Position A) | Cycle 18, 2026-05-01 |
 | [008](008-replay-cache-lru-eviction/spec.md) | `TapVerifier`'s LRU eviction creates a replay-protection bypass | P2 | Resolved (#155, Position B from spec) | Cycle 20, 2026-05-01 |
-| [009](009-rsa-pss-signing-support/spec.md) | `tap-mcp-bridge` signs exclusively with Ed25519; official TAP reference agent also supports RSA-PSS-SHA256 | P2 | Draft | Cycle 26, 2026-08-08 |
+| [009](009-rsa-pss-signing-support/spec.md) | `tap-mcp-bridge` signs exclusively with Ed25519; official TAP reference agent also supports RSA-PSS-SHA256 | P2 | Resolved (#236) | Cycle 26, 2026-08-08 |
 | [010](010-ap2-x402-landscape-tracking/spec.md) | Track Google Agent Payments Protocol (AP2) and its x402 crypto-payment extension as an emerging parallel standard to Visa TAP | P4 | Open — tracking | Cycle 26, 2026-08-08 |
 | [011](011-process-payment-acro-wire-contract/spec.md) | `process_payment` discards ACRO/ID-token signature; ACRO has no wire slot for any body-bearing TAP request (resolves #239) | P1 | Resolved (#239, #242) | Cycle 27, 2026-08-08 |
 
@@ -53,6 +53,9 @@ tracked as #347-#368 and listed in the affected specs. The workspace MSRV is
 Rust 1.96.
 The wire/transport change of 2026-12-13 updated 012-014, 016 and 017 (closes
 #349, #354, #355, #360, #368; open follow-ups #376-#380).
+RSA-PSS-SHA256 signing (#236, 2026-12-13) updated 009, 012 and 020.
+The merchant auth change of 2026-12-13 updated 014, 015, 018 and 020 (closes
+#350, #351, #352, #353, #356).
 
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged

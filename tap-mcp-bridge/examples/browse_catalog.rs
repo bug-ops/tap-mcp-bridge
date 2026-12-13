@@ -24,6 +24,7 @@ use std::env;
 
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::{
+    DefaultMerchant,
     mcp::{BrowseParams, browse_merchant, context::ConsumerContext},
     tap::TapSigner,
 };
@@ -67,6 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Step 2: Create TAP signer
     println!("\n2. Creating TAP signer...");
     let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+    let merchant = DefaultMerchant::new();
     println!("   ✓ TAP signer initialized");
 
     // Step 3: Browse catalog for a consumer
@@ -88,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Step 4: Execute browse request with TAP authentication
     println!("\n4. Sending TAP-signed browse request...");
-    match browse_merchant(&signer, params).await {
+    match browse_merchant(&signer, &merchant, params).await {
         Ok(result) => {
             println!("   ✓ Browse successful!");
             println!("\n   Response:");
@@ -124,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         };
 
-        match browse_merchant(&signer, params).await {
+        match browse_merchant(&signer, &merchant, params).await {
             Ok(result) => {
                 println!("   ✓ Success - Status: {}", result.status);
                 println!("   Data preview: {}", &result.data[..result.data.len().min(50)]);

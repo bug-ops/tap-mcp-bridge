@@ -18,7 +18,7 @@
 //! - **Nonce correlation**: ACRO nonce MUST match HTTP signature nonce
 //! - **Kid matching**: ACRO kid SHOULD match HTTP signature keyid
 //! - **Signature**: Signs all fields except the signature field itself
-//! - **Algorithm**: Uses Ed25519 (same key as HTTP signatures)
+//! - **Algorithm**: That of the agent's key (the same key as HTTP signatures)
 //!
 //! # Examples
 //!
@@ -56,12 +56,11 @@
 //! # }
 //! ```
 
-use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::Result,
-    tap::{canonical_json, sign_base},
+    tap::{AgentSigningKey, SignatureAlgorithm, canonical_json, sign_base},
 };
 
 /// Agentic Consumer Recognition Object (ACRO).
@@ -74,7 +73,7 @@ use crate::{
 /// - `nonce` must match HTTP Message Signature nonce
 /// - `kid` should match HTTP Message Signature keyid
 /// - `signature` covers all fields except itself
-/// - Signature uses same Ed25519 key as HTTP signatures
+/// - Signature uses the same key as HTTP signatures
 ///
 /// # Examples
 ///
@@ -121,8 +120,8 @@ pub struct Acro {
     /// Public key identifier (JWK thumbprint).
     pub kid: String,
 
-    /// Signature algorithm (always "ed25519").
-    pub alg: String,
+    /// Algorithm of `signature`.
+    pub alg: SignatureAlgorithm,
 
     /// Base64url-encoded signature over all other fields.
     pub signature: String,
@@ -137,7 +136,7 @@ impl Acro {
     /// * `id_token` - JWT ID token string
     /// * `contextual_data` - Consumer location and device data
     /// * `kid` - Public key identifier (JWK thumbprint)
-    /// * `signing_key` - Ed25519 signing key
+    /// * `signing_key` - The agent's private key
     ///
     /// # Errors
     ///
@@ -148,10 +147,16 @@ impl Acro {
     ///
     /// ```
     /// use ed25519_dalek::SigningKey;
-    /// use tap_mcp_bridge::tap::acro::{Acro, ContextualData, DeviceData};
+    /// use tap_mcp_bridge::tap::{
+    ///     AgentSigningKey,
+    ///     acro::{Acro, ContextualData, DeviceData},
+    /// };
     ///
     /// # fn example() -> tap_mcp_bridge::error::Result<()> {
-    /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+    /// # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+    /// #     .expect("system random")
+    /// #     .expose();
+    /// let signing_key = AgentSigningKey::from(SigningKey::from_bytes(&seed));
     /// let contextual_data = ContextualData {
     ///     country_code: "US".to_owned(),
     ///     zip: "94103".to_owned(),
@@ -167,7 +172,7 @@ impl Acro {
     ///
     /// assert_eq!(acro.nonce, "test-nonce");
     /// assert_eq!(acro.kid, "test-kid");
-    /// assert_eq!(acro.alg, "ed25519");
+    /// assert_eq!(acro.alg.as_str(), "ed25519");
     /// assert!(!acro.signature.is_empty());
     /// # Ok(())
     /// # }
@@ -177,7 +182,7 @@ impl Acro {
         id_token: &str,
         contextual_data: ContextualData,
         kid: &str,
-        signing_key: &SigningKey,
+        signing_key: &AgentSigningKey,
     ) -> Result<Self> {
         // Create unsigned ACRO
         let mut acro = Self {
@@ -185,12 +190,12 @@ impl Acro {
             id_token: id_token.to_owned(),
             contextual_data,
             kid: kid.to_owned(),
-            alg: "ed25519".to_owned(),
+            alg: signing_key.algorithm(),
             signature: String::new(), // Placeholder
         };
 
         // Generate signature over all fields except signature
-        acro.signature = sign_base(&acro.signature_base()?, signing_key);
+        acro.signature = sign_base(&acro.signature_base()?, signing_key)?;
 
         Ok(acro)
     }
@@ -210,7 +215,7 @@ impl Acro {
             #[serde(rename = "contextualData")]
             contextual_data: &'a ContextualData,
             kid: &'a str,
-            alg: &'a str,
+            alg: SignatureAlgorithm,
         }
 
         // Serialize to JSON without signature field
@@ -219,7 +224,7 @@ impl Acro {
             id_token: &self.id_token,
             contextual_data: &self.contextual_data,
             kid: &self.kid,
-            alg: &self.alg,
+            alg: self.alg,
         };
 
         canonical_json("ACRO", &base)
@@ -313,6 +318,7 @@ pub struct DeviceData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tap::test_signing_key;
 
     // Helper struct for test verification
     #[derive(Serialize)]
@@ -323,7 +329,7 @@ mod tests {
         #[serde(rename = "contextualData")]
         contextual_data: &'a ContextualData,
         kid: &'a str,
-        alg: &'a str,
+        alg: SignatureAlgorithm,
     }
 
     fn create_test_contextual_data() -> ContextualData {
@@ -340,7 +346,7 @@ mod tests {
 
     #[test]
     fn test_acro_creation() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let contextual_data = create_test_contextual_data();
 
         let acro =
@@ -351,13 +357,13 @@ mod tests {
         assert_eq!(acro.nonce, "test-nonce");
         assert_eq!(acro.id_token, "test.id.token");
         assert_eq!(acro.kid, "test-kid");
-        assert_eq!(acro.alg, "ed25519");
+        assert_eq!(acro.alg, SignatureAlgorithm::Ed25519);
         assert_ne!(acro.signature, "");
     }
 
     #[test]
     fn test_acro_signature_not_empty() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let acro =
             Acro::create("nonce", "token", create_test_contextual_data(), "kid", &signing_key)
                 .unwrap();
@@ -372,8 +378,9 @@ mod tests {
         use ed25519_dalek::Signature;
         use signature::Verifier;
 
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let verifying_key = signing_key.verifying_key();
+        let raw_key = test_signing_key();
+        let verifying_key = raw_key.verifying_key();
+        let signing_key = AgentSigningKey::from(raw_key);
         let contextual_data = create_test_contextual_data();
 
         let acro =
@@ -386,7 +393,7 @@ mod tests {
             id_token: &acro.id_token,
             contextual_data: &acro.contextual_data,
             kid: &acro.kid,
-            alg: &acro.alg,
+            alg: acro.alg,
         };
 
         let signature_base = serde_json::to_string(&base).unwrap();
@@ -410,8 +417,8 @@ mod tests {
 
     #[test]
     fn test_acro_different_keys_different_signatures() {
-        let key1 = SigningKey::from_bytes(&[0u8; 32]);
-        let key2 = SigningKey::from_bytes(&[1u8; 32]);
+        let key1 = AgentSigningKey::from(test_signing_key());
+        let key2 = AgentSigningKey::from(test_signing_key());
 
         let acro1 =
             Acro::create("nonce", "token", create_test_contextual_data(), "kid", &key1).unwrap();
@@ -426,7 +433,7 @@ mod tests {
 
     #[test]
     fn test_acro_different_data_different_signatures() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
 
         let data1 = ContextualData {
             country_code: "US".to_owned(),
@@ -459,7 +466,7 @@ mod tests {
 
     #[test]
     fn test_acro_serialization() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let acro =
             Acro::create("nonce", "token", create_test_contextual_data(), "kid", &signing_key)
                 .unwrap();
@@ -500,7 +507,7 @@ mod tests {
         assert_eq!(acro.contextual_data.country_code, "US");
         assert_eq!(acro.contextual_data.zip, "94103");
         assert_eq!(acro.kid, "test-kid");
-        assert_eq!(acro.alg, "ed25519");
+        assert_eq!(acro.alg, SignatureAlgorithm::Ed25519);
         assert_eq!(acro.signature, "abc123");
     }
 
@@ -534,7 +541,7 @@ mod tests {
 
     #[test]
     fn test_signature_base_excludes_signature() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let mut acro =
             Acro::create("nonce", "token", create_test_contextual_data(), "kid", &signing_key)
                 .unwrap();
@@ -551,7 +558,7 @@ mod tests {
     #[test]
     fn test_acro_nonce_matches_requirement() {
         // Verify that ACRO nonce can match HTTP signature nonce
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let http_nonce = "shared-nonce-12345";
 
         let acro =
@@ -564,7 +571,7 @@ mod tests {
     #[test]
     fn test_acro_kid_matches_requirement() {
         // Verify that ACRO kid can match HTTP signature keyid
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let keyid = "shared-keyid-12345";
 
         let acro =

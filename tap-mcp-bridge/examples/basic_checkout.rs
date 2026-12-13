@@ -28,6 +28,7 @@ use std::env;
 
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::{
+    DefaultMerchant,
     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
     tap::TapSigner,
 };
@@ -73,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Step 2: Create TAP signer
     println!("\n2. Creating TAP signer...");
     let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+    let merchant = DefaultMerchant::new();
     println!("   ✓ TAP signer initialized");
 
     // Step 3: Define checkout parameters
@@ -97,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Step 4: Execute TAP-authenticated checkout
     println!("\n4. Executing checkout with TAP signature...");
-    match checkout_with_tap(&signer, params).await {
+    match checkout_with_tap(&signer, &merchant, params).await {
         Ok(result) => {
             println!("   ✓ Checkout successful!");
             println!("\n   Response Details:");

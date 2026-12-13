@@ -4,13 +4,15 @@ use std::{sync::Arc, time::SystemTime};
 
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
-use signature::Signer;
 use tracing::instrument;
 use uuid::Uuid;
 
 use crate::{
     error::{BridgeError, Result},
-    tap::{RequestTarget, TAP_MAX_VALIDITY_WINDOW_SECS, jwk::Jwk},
+    tap::{
+        AgentSigningKey, RequestTarget, SignatureAlgorithm, SigningProfile,
+        TAP_MAX_VALIDITY_WINDOW_SECS,
+    },
 };
 
 /// TAP interaction type determining the signature tag.
@@ -49,13 +51,13 @@ pub struct TapSignature {
 /// Generates TAP signatures for HTTP requests.
 #[derive(Debug)]
 pub struct TapSigner {
-    signing_key: SigningKey,
+    signing_key: AgentSigningKey,
     agent_id: String,
     agent_directory: Arc<str>,
 }
 
 impl TapSigner {
-    /// Creates a new TAP signer.
+    /// Creates a TAP signer for an Ed25519 key. [`Self::from_key`] takes any supported key.
     ///
     /// # Examples
     ///
@@ -68,6 +70,28 @@ impl TapSigner {
     /// ```
     #[must_use]
     pub fn new(signing_key: SigningKey, agent_id: &str, agent_directory: &str) -> Self {
+        Self::from_key(signing_key.into(), agent_id, agent_directory)
+    }
+
+    /// Creates a TAP signer that signs with the algorithm of `signing_key`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use aws_lc_rs::{
+    ///     encoding::AsDer,
+    ///     rsa::{KeyPair, KeySize},
+    /// };
+    /// use tap_mcp_bridge::tap::{AgentSigningKey, SignatureAlgorithm, TapSigner};
+    ///
+    /// let der = KeyPair::generate(KeySize::Rsa2048)?.as_der()?;
+    /// let key = AgentSigningKey::rsa_pss_from_pkcs8_der(der.as_ref())?;
+    /// let signer = TapSigner::from_key(key, "agent-123", "https://agent.example.com");
+    /// assert_eq!(signer.algorithm(), SignatureAlgorithm::RsaPssSha256);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn from_key(signing_key: AgentSigningKey, agent_id: &str, agent_directory: &str) -> Self {
         Self {
             signing_key,
             agent_id: agent_id.to_owned(),
@@ -75,9 +99,29 @@ impl TapSigner {
         }
     }
 
+    /// Algorithm of the signatures this signer produces.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ed25519_dalek::SigningKey;
+    /// use tap_mcp_bridge::tap::{SignatureAlgorithm, TapSigner};
+    ///
+    /// # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+    /// #     .expect("system random")
+    /// #     .expose();
+    /// let signing_key = SigningKey::from_bytes(&seed);
+    /// let signer = TapSigner::new(signing_key, "agent-123", "https://agent.example.com");
+    /// assert_eq!(signer.algorithm(), SignatureAlgorithm::Ed25519);
+    /// ```
+    #[must_use]
+    pub const fn algorithm(&self) -> SignatureAlgorithm {
+        self.signing_key.algorithm()
+    }
+
     /// Signs an HTTP request with TAP signature.
     ///
-    /// Generates RFC 9421 HTTP Message Signatures with Ed25519, including
+    /// Generates RFC 9421 HTTP Message Signatures with the signer's key, including
     /// required TAP parameters: `tag`, `nonce`, `created`, and `expires`.
     ///
     /// # Errors
@@ -136,15 +180,21 @@ impl TapSigner {
         let expires = created + TAP_MAX_VALIDITY_WINDOW_SECS;
 
         let keyid = self.compute_keyid();
-        let params =
-            SignatureParams { created, expires, keyid: &keyid, nonce, tag: interaction_type.tag() };
+        let params = SignatureParams {
+            created,
+            expires,
+            keyid: &keyid,
+            alg: self.algorithm(),
+            nonce,
+            tag: interaction_type.tag(),
+        };
         let signature_base = Self::build_signature_base(method, target, &content_digest, params);
 
-        let signature = self.signing_key.sign(signature_base.as_bytes());
-        let signature_b64 = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            signature.to_bytes(),
-        );
+        let signature = self
+            .signing_key
+            .sign(signature_base.as_bytes(), SigningProfile::MessageSignature)?;
+        let signature_b64 =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, signature);
 
         let signature_input = format!("sig1={}", params.render());
 
@@ -197,15 +247,13 @@ impl TapSigner {
     /// ```
     #[must_use]
     pub fn generate_jwks(&self) -> crate::tap::jwk::Jwks {
-        let verifying_key = self.signing_key.verifying_key();
-        let jwk = Jwk::from_verifying_key(&verifying_key);
-        crate::tap::jwk::Jwks::new(jwk)
+        crate::tap::jwk::Jwks::new(self.signing_key.public_jwk())
     }
 
     /// Generates an ID token for TAP authentication.
     ///
     /// The ID token authenticates the agent and delegates consumer authority.
-    /// It uses the same Ed25519 key as HTTP signatures and shares the same nonce
+    /// It uses the same key as HTTP signatures and shares the same nonce
     /// for correlation between the authentication token and request signature.
     ///
     /// # Arguments
@@ -367,7 +415,7 @@ impl TapSigner {
     /// // Generate APC
     /// let apc = signer.generate_apc("nonce-123", &payment_method, &merchant_key)?;
     /// assert_eq!(apc.nonce, "nonce-123");
-    /// assert_eq!(apc.alg, "ed25519");
+    /// assert_eq!(apc.alg.as_str(), "ed25519");
     /// # Ok(())
     /// # }
     /// ```
@@ -388,7 +436,7 @@ impl TapSigner {
 
     /// Computes JWK thumbprint for keyid.
     fn compute_keyid(&self) -> String {
-        Jwk::from_verifying_key(&self.signing_key.verifying_key()).kid
+        self.signing_key.public_jwk().kid
     }
 
     /// Builds signature base string per RFC 9421 with TAP extensions.
@@ -419,6 +467,7 @@ pub(crate) struct SignatureParams<'a> {
     pub(crate) created: u64,
     pub(crate) expires: u64,
     pub(crate) keyid: &'a str,
+    pub(crate) alg: SignatureAlgorithm,
     pub(crate) nonce: &'a str,
     pub(crate) tag: &'a str,
 }
@@ -426,11 +475,12 @@ pub(crate) struct SignatureParams<'a> {
 impl SignatureParams<'_> {
     /// The covered components and parameters, as written in `Signature-Input` and in the base.
     fn render(self) -> String {
-        let Self { created, expires, keyid, nonce, tag } = self;
+        let Self { created, expires, keyid, alg, nonce, tag } = self;
+        let alg = alg.as_str();
         format!(
             "(\"@method\" \"@authority\" \"@path\" \"@query\" \
              \"content-digest\");created={created};expires={expires};keyid=\"{keyid}\";alg=\"\
-             ed25519\";nonce=\"{nonce}\";tag=\"{tag}\""
+             {alg}\";nonce=\"{nonce}\";tag=\"{tag}\""
         )
     }
 }
@@ -441,7 +491,10 @@ mod tests {
     use signature::Verifier;
 
     use super::*;
-    use crate::tap::test_target as target;
+    use crate::tap::{
+        jwk::{JwkKey, JwsAlgorithm},
+        test_target as target,
+    };
 
     #[test]
     fn test_compute_content_digest() {
@@ -518,7 +571,16 @@ mod tests {
 
     #[test]
     fn test_build_signature_base_format() {
-        let params = SignatureParams { created: 1, expires: 2, keyid: "k", nonce: "n", tag: "t" };
+        let keyid = Uuid::new_v4().to_string();
+        let nonce = Uuid::new_v4().to_string();
+        let params = SignatureParams {
+            created: 1,
+            expires: 2,
+            keyid: &keyid,
+            alg: SignatureAlgorithm::Ed25519,
+            nonce: &nonce,
+            tag: "t",
+        };
 
         let base = TapSigner::build_signature_base(
             "POST",
@@ -533,9 +595,12 @@ mod tests {
             r#""@path": /checkout"#,
             r#""@query": ?a=1"#,
             r#""content-digest": sha-256=:d:"#,
-            concat!(
-                r#""@signature-params": ("@method" "@authority" "@path" "@query" "content-digest")"#,
-                r#";created=1;expires=2;keyid="k";alg="ed25519";nonce="n";tag="t""#,
+            &format!(
+                concat!(
+                    r#""@signature-params": ("@method" "@authority" "@path" "@query" "content-digest")"#,
+                    r#";created=1;expires=2;keyid="{}";alg="ed25519";nonce="{}";tag="t""#,
+                ),
+                keyid, nonce
             ),
         ];
         assert_eq!(base, expected.join("\n"));
@@ -638,8 +703,14 @@ mod tests {
         let nonce = &tap_sig.nonce;
         let keyid = signer.compute_keyid();
 
-        let params =
-            SignatureParams { created, expires, keyid: &keyid, nonce, tag: "agent-payer-auth" };
+        let params = SignatureParams {
+            created,
+            expires,
+            keyid: &keyid,
+            alg: SignatureAlgorithm::Ed25519,
+            nonce,
+            tag: "agent-payer-auth",
+        };
         let signature_base =
             TapSigner::build_signature_base(method, &target, &content_digest, params);
 
@@ -727,9 +798,8 @@ mod tests {
         assert_eq!(jwks.keys.len(), 1);
 
         let jwk = &jwks.keys[0];
-        assert_eq!(jwk.kty, "OKP");
-        assert_eq!(jwk.crv, "Ed25519");
-        assert_eq!(jwk.alg, "EdDSA");
+        assert!(matches!(&jwk.key, JwkKey::Okp { crv, .. } if crv == "Ed25519"));
+        assert_eq!(jwk.alg, Some(JwsAlgorithm::EdDsa));
         assert_eq!(jwk.key_use, "verify");
 
         // Verify JSON serialization
@@ -897,7 +967,7 @@ mod tests {
         let acro = acro.unwrap();
         assert_eq!(acro.nonce, "nonce-789");
         assert_eq!(acro.id_token, id_token.token);
-        assert_eq!(acro.alg, "ed25519");
+        assert_eq!(acro.alg, SignatureAlgorithm::Ed25519);
         assert_ne!(acro.signature, "");
     }
 

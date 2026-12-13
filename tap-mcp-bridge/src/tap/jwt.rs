@@ -7,7 +7,7 @@
 //! # TAP Requirement
 //!
 //! TAP agents must generate signed JWT ID tokens containing consumer identity
-//! and agent metadata. The token is signed with the same Ed25519 key used for
+//! and agent metadata. The token is signed with the same key used for
 //! HTTP Message Signatures (RFC 9421).
 //!
 //! # Required Claims
@@ -28,10 +28,16 @@
 //!
 //! ```
 //! use ed25519_dalek::SigningKey;
-//! use tap_mcp_bridge::tap::jwt::{IdToken, IdTokenClaims};
+//! use tap_mcp_bridge::tap::{
+//!     AgentSigningKey,
+//!     jwt::{IdToken, IdTokenClaims},
+//! };
 //!
 //! # fn example() -> tap_mcp_bridge::error::Result<()> {
-//! let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+//! # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+//! #     .expect("system random")
+//! #     .expose();
+//! let signing_key = AgentSigningKey::from(SigningKey::from_bytes(&seed));
 //!
 //! // Create claims for consumer authentication
 //! let claims = IdTokenClaims::new(
@@ -42,7 +48,7 @@
 //!     Some("https://agent.example.com"),
 //! );
 //!
-//! // Sign the token with Ed25519
+//! // Sign the token
 //! let token = IdToken::create(&claims, &signing_key)?;
 //!
 //! // Use token in TAP requests
@@ -53,11 +59,12 @@
 
 use std::time::SystemTime;
 
-use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use signature::Signer;
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    tap::{AgentSigningKey, SigningProfile},
+};
 
 /// JWT claims for TAP ID token.
 ///
@@ -205,25 +212,31 @@ impl IdTokenClaims {
 /// TAP ID token (JWT).
 ///
 /// A signed JWT token containing identity claims for TAP agent authentication.
-/// The token is signed using Ed25519 (`EdDSA` algorithm) with the same key used
-/// for HTTP Message Signatures.
+/// The token is signed with the same key used for HTTP Message Signatures, as `EdDSA` for an
+/// Ed25519 key and `PS256` for an RSA key.
 ///
 /// # Format
 ///
 /// JWT tokens have three parts separated by dots: `header.payload.signature`
 ///
-/// - Header: `{"alg":"EdDSA","typ":"JWT"}`
+/// - Header: `{"alg":"EdDSA","typ":"JWT"}` (or `"PS256"`)
 /// - Payload: JSON-encoded [`IdTokenClaims`]
-/// - Signature: Ed25519 signature of `header.payload`
+/// - Signature: signature of `header.payload`
 ///
 /// # Examples
 ///
 /// ```
 /// use ed25519_dalek::SigningKey;
-/// use tap_mcp_bridge::tap::jwt::{IdToken, IdTokenClaims};
+/// use tap_mcp_bridge::tap::{
+///     AgentSigningKey,
+///     jwt::{IdToken, IdTokenClaims},
+/// };
 ///
 /// # fn example() -> tap_mcp_bridge::error::Result<()> {
-/// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+/// # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+/// #     .expect("system random")
+/// #     .expose();
+/// let signing_key = AgentSigningKey::from(SigningKey::from_bytes(&seed));
 /// let claims = IdTokenClaims::new(
 ///     "user-123",
 ///     "agent-456",
@@ -257,13 +270,13 @@ pub struct IdToken {
 impl IdToken {
     /// Creates and signs an ID token.
     ///
-    /// Generates a JWT with `EdDSA` (Ed25519) signature. The token format follows
+    /// Generates a JWT signed with the algorithm of `signing_key`. The token format follows
     /// RFC 7519 with three base64url-encoded parts: header, payload, signature.
     ///
     /// # Arguments
     ///
     /// * `claims` - Token claims to encode
-    /// * `signing_key` - Ed25519 signing key (same key used for HTTP signatures)
+    /// * `signing_key` - The agent's private key (same key used for HTTP signatures)
     ///
     /// # Errors
     ///
@@ -273,10 +286,16 @@ impl IdToken {
     ///
     /// ```
     /// use ed25519_dalek::SigningKey;
-    /// use tap_mcp_bridge::tap::jwt::{IdToken, IdTokenClaims};
+    /// use tap_mcp_bridge::tap::{
+    ///     AgentSigningKey,
+    ///     jwt::{IdToken, IdTokenClaims},
+    /// };
     ///
     /// # fn example() -> tap_mcp_bridge::error::Result<()> {
-    /// let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+    /// # let seed = aws_lc_rs::rand::generate(&aws_lc_rs::rand::SystemRandom::new())
+    /// #     .expect("system random")
+    /// #     .expose();
+    /// let signing_key = AgentSigningKey::from(SigningKey::from_bytes(&seed));
     /// let claims = IdTokenClaims::new(
     ///     "user-123",
     ///     "agent-456",
@@ -293,13 +312,13 @@ impl IdToken {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn create(claims: &IdTokenClaims, signing_key: &SigningKey) -> Result<Self> {
-        // Manual JWT construction since jsonwebtoken's EdDSA support is limited
+    pub fn create(claims: &IdTokenClaims, signing_key: &AgentSigningKey) -> Result<Self> {
+        // Built by hand so that both algorithms share the key type of the other signatures
         // JWT format: base64url(header).base64url(payload).base64url(signature)
 
         // 1. Create JWT header
         let header = serde_json::json!({
-            "alg": "EdDSA",
+            "alg": signing_key.algorithm().jws_name(),
             "typ": "JWT"
         });
         let header_json = serde_json::to_string(&header)
@@ -314,9 +333,9 @@ impl IdToken {
         // 3. Create signature input: header.payload
         let signing_input = format!("{header_b64}.{payload_b64}");
 
-        // 4. Sign with Ed25519
-        let signature = signing_key.sign(signing_input.as_bytes());
-        let signature_b64 = base64_url_encode(&signature.to_bytes());
+        // 4. Sign
+        let signature = signing_key.sign(signing_input.as_bytes(), SigningProfile::Jws)?;
+        let signature_b64 = base64_url_encode(&signature);
 
         // 5. Construct final JWT: header.payload.signature
         let token = format!("{signing_input}.{signature_b64}");
@@ -336,6 +355,7 @@ fn base64_url_encode(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tap::test_signing_key;
 
     #[test]
     fn test_id_token_claims_creation() {
@@ -375,7 +395,7 @@ mod tests {
 
     #[test]
     fn test_id_token_creation() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let claims = IdTokenClaims::new(
             "user-123",
             "agent-456",
@@ -397,7 +417,7 @@ mod tests {
 
     #[test]
     fn test_id_token_format() {
-        let signing_key = SigningKey::from_bytes(&[1u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let claims = IdTokenClaims::new("consumer", "agent", "https://merchant.com", "nonce", None);
 
         let token = IdToken::create(&claims, &signing_key).unwrap();
@@ -419,8 +439,8 @@ mod tests {
     fn test_different_keys_different_signatures() {
         let claims = IdTokenClaims::new("user", "agent", "https://m.com", "n", None);
 
-        let key1 = SigningKey::from_bytes(&[0u8; 32]);
-        let key2 = SigningKey::from_bytes(&[1u8; 32]);
+        let key1 = AgentSigningKey::from(test_signing_key());
+        let key2 = AgentSigningKey::from(test_signing_key());
 
         let token1 = IdToken::create(&claims, &key1).unwrap();
         let token2 = IdToken::create(&claims, &key2).unwrap();
@@ -438,7 +458,7 @@ mod tests {
 
     #[test]
     fn test_different_claims_different_tokens() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
 
         let claims1 = IdTokenClaims::new("user1", "agent", "https://m.com", "n", None);
         let claims2 = IdTokenClaims::new("user2", "agent", "https://m.com", "n", None);
@@ -451,7 +471,7 @@ mod tests {
 
     #[test]
     fn test_jwt_header_format() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let claims = IdTokenClaims::new("user", "agent", "https://m.com", "n", None);
 
         let token = IdToken::create(&claims, &signing_key).unwrap();
@@ -470,7 +490,7 @@ mod tests {
 
     #[test]
     fn test_jwt_payload_format() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let claims = IdTokenClaims::new(
             "user-123",
             "agent-456",
@@ -500,7 +520,7 @@ mod tests {
 
     #[test]
     fn test_jwt_signature_length() {
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
+        let signing_key = AgentSigningKey::from(test_signing_key());
         let claims = IdTokenClaims::new("user", "agent", "https://m.com", "n", None);
 
         let token = IdToken::create(&claims, &signing_key).unwrap();
@@ -519,8 +539,9 @@ mod tests {
     fn test_jwt_signature_verifiable() {
         use ed25519_dalek::{Signature, Verifier};
 
-        let signing_key = SigningKey::from_bytes(&[0u8; 32]);
-        let verifying_key = signing_key.verifying_key();
+        let raw_key = test_signing_key();
+        let verifying_key = raw_key.verifying_key();
+        let signing_key = AgentSigningKey::from(raw_key);
         let claims = IdTokenClaims::new("user", "agent", "https://m.com", "n", None);
 
         let token = IdToken::create(&claims, &signing_key).unwrap();
