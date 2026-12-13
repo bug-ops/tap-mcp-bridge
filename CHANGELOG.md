@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- `PricingModel::minimum_price` returns `Result<Decimal>` (#PR)
-- `calculate_credit` and `calculate_charge` take and return `Money` (#PR)
-- `AuthConfig::OAuth2ClientCredentials` and new `BridgeError` variants break exhaustive matches (#PR)
-- Card number, CVV, account number, routing number and wallet token in `PaymentMethodParams` are `secrecy::SecretString` (#PR)
-- Payment, proration and usage amounts use `Money` instead of separate `currency` fields; `MetricUsage` and `ProrationLineItem` no longer implement serde traits; the JSON is unchanged (#PR)
+- `PricingModel::minimum_price` returns `Result<Decimal>` (#394)
+- `calculate_credit` and `calculate_charge` take and return `Money` (#394)
+- `AuthConfig::OAuth2ClientCredentials` and new `BridgeError` variants break exhaustive matches (#394)
+- Card number, CVV, account number, routing number and wallet token in `PaymentMethodParams` are `secrecy::SecretString` (#394)
+- Payment, proration and usage amounts use `Money` instead of separate `currency` fields; `MetricUsage` and `ProrationLineItem` no longer implement serde traits; the JSON is unchanged (#394)
 - All MCP tool functions take a `merchant: &impl MerchantApi` argument; `get_products_with` and `get_product_with` are removed (#391)
 - `DefaultMerchant::with_config` returns `Result` and validates the configuration (#391)
 - `get_products` reads `per_page` instead of `perPage` from the merchant response (#391)
@@ -37,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `oauth2_client_credentials` merchant authentication with token caching (#PR)
-- `Money`, `SubscriptionPlan::minimum_price`, `BridgeError::TokenEndpoint` with `TokenFailure` and `NonSuccessStatus`, and `BridgeError::CurrencyMismatch` (#PR)
+- `oauth2_client_credentials` merchant authentication with token caching (#394)
+- `Money`, `SubscriptionPlan::minimum_price`, `BridgeError::TokenEndpoint` with `TokenFailure` and `NonSuccessStatus`, and `BridgeError::CurrencyMismatch` (#394)
 - `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS` and rate limits merchant tools (#391)
 - `SignatureAlgorithm` implements `FromStr` (#388)
 - RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#388)
@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Payment argument errors and `DigitalWalletData` debug output no longer show payment values (#PR)
+- Payment argument errors and `DigitalWalletData` debug output no longer show payment values (#394)
 - Concurrent calls are no longer rate limited while tokens remain (#391)
 - Merchant configuration errors no longer echo a malformed `env_var` value (#391)
 - `pagination` in the example merchant TOML files was parsed as a response field mapping (#391)
