@@ -7,14 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Minimum supported Rust version is 1.96 (#247)
+- Consumer context fields are removed from 12 body-bearing `*Params` and four MCP tool schemas; the rest take them as `context: ConsumerContext` (#239, #242, #229, #256)
+- `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#240)
+- Non-2xx responses return `BridgeError::MerchantStatus` with a redacted excerpt; bodies over 4 MiB return `ResponseTooLarge` (#240, #245)
+- Card expiry, account type and `currency` fields are typed; malformed values are rejected (#255, #244)
+- OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232)
+- `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251)
+
+### Added
+
+- Critical path benchmarks and `cargo make mutants` (#246, #249)
+
 ### Fixed
 
+- `TapVerifier` records a nonce only after the signature is verified (#231)
+- ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires
+- Merchant API key and Bearer auth are sent with product requests (#232)
+- The `process_payment` MCP tool is rate limited (#250)
+- Audit log redaction no longer panics, and `redact_consumer_id` masks short identifiers (#241)
+- The circuit breaker opens only on consecutive failures; bodiless GETs are retried behind it, up to about 90 s against a hanging merchant (#251)
+- Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#240)
+- Documentation no longer claims a Prometheus metrics endpoint (#238)
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)
 - Bump `rustls` to 0.23.46, `rustls-webpki` to 0.103.16, `webpki-root-certs` to 1.0.10 to clear RUSTSEC-2026-0382/0383 and the rustls resumption advisory failing the Security Audit job (#309)
 - Pin `rust-toolchain.toml` to `nightly-2026-08-14` instead of the floating `nightly` channel — a later nightly (rustc 1.100.0-nightly, 2026-08-21) hit an internal compiler error (`unexpected rigid alias in layout_of after normalization`) in clippy's `large_futures` pass on this codebase's async fns with opaque return types, failing `cargo clippy --all-targets --all-features -- -D warnings` workspace-wide
 
 ### Changed
 
+- Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235)
+- Local builds deny warnings; override with `CARGO_BUILD_WARNINGS=warn` (#331)
+- Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257)
 - Moved the SDD spec archive from the untracked `.local/specs/` working folder to a
   git-tracked top-level `specs/` directory, mirroring the convention used by sibling
   projects (zeph, exarch, mcp-execution). All 11 existing specs (`001`–`011`) and
