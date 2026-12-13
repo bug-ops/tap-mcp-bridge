@@ -9,12 +9,14 @@ use tracing::{info, instrument};
 use crate::{
     error::Result,
     mcp::{
+        context::ConsumerContext,
         http::{
-            HttpMethod, build_url_with_query, create_http_client, execute_tap_request_with_acro,
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted, parse_response,
         },
         models::{Address, Order},
     },
-    tap::{InteractionType, TapSigner, acro::ContextualData},
+    tap::{InteractionType, TapSigner},
 };
 
 /// Parameters for creating an order.
@@ -34,18 +36,6 @@ pub struct CreateOrderParams {
     pub delivery_option: Option<String>,
     /// Promotional code.
     pub promo_code: Option<String>,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
 }
 
 /// Parameters for retrieving an order.
@@ -57,18 +47,9 @@ pub struct GetOrderParams {
     pub consumer_id: String,
     /// Order ID.
     pub order_id: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Request body for creating an order.
@@ -123,11 +104,6 @@ struct CreateOrderRequest {
 ///     billing_address: None,
 ///     delivery_option: Some("standard".into()),
 ///     promo_code: None,
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
 /// };
 ///
 /// let order = create_order(&signer, params).await?;
@@ -138,16 +114,6 @@ struct CreateOrderRequest {
 #[instrument(skip(signer, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
 pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Result<Order> {
     info!("creating order");
-
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
 
     let billing_address = params
         .billing_address
@@ -164,23 +130,18 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 
     let path = build_url_with_query("/orders", &[("consumer_id", &params.consumer_id)])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
-    let order: Order = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse order: {e}"))
-    })?;
+    let order: Order = parse_accepted(&response)?;
 
     Ok(order)
 }
@@ -196,7 +157,10 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 /// ```no_run
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
-///     mcp::orders::{GetOrderParams, get_order},
+///     mcp::{
+///         context::ConsumerContext,
+///         orders::{GetOrderParams, get_order},
+///     },
 ///     tap::TapSigner,
 /// };
 ///
@@ -208,11 +172,13 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
 ///     order_id: "order-789".into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
+///     context: ConsumerContext {
+///         country_code: "US".into(),
+///         zip: "94025".into(),
+///         ip_address: "192.168.1.100".into(),
+///         user_agent: "Mozilla/5.0".into(),
+///         platform: "macOS".into(),
+///     },
 /// };
 ///
 /// let order = get_order(&signer, params).await?;
@@ -224,16 +190,6 @@ pub async fn create_order(signer: &TapSigner, params: CreateOrderParams) -> Resu
 pub async fn get_order(signer: &TapSigner, params: GetOrderParams) -> Result<Order> {
     info!("fetching order details");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.order_id, "order_id")?;
 
     let path = build_url_with_query(&format!("/orders/{}", params.order_id), &[(
@@ -241,23 +197,18 @@ pub async fn get_order(signer: &TapSigner, params: GetOrderParams) -> Result<Ord
         &params.consumer_id,
     )])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
-    let order: Order = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse order: {e}"))
-    })?;
+    let order: Order = parse_response(&response, "order")?;
 
     Ok(order)
 }
@@ -286,11 +237,6 @@ mod tests {
             billing_address: None,
             delivery_option: Some("express".to_owned()),
             promo_code: None,
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
         };
 
         assert_eq!(params.cart_id, "cart-456");
@@ -327,11 +273,6 @@ mod tests {
             billing_address: Some(billing),
             delivery_option: Some("standard".to_owned()),
             promo_code: Some("SAVE10".to_owned()),
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Chrome/120.0".to_owned(),
-            platform: "Windows".to_owned(),
         };
 
         assert!(params.billing_address.is_some());
@@ -358,11 +299,6 @@ mod tests {
             billing_address: None,
             delivery_option: None,
             promo_code: None,
-            country_code: "CA".to_owned(),
-            zip: "M5H2N2".to_owned(),
-            ip_address: "10.0.0.1".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
         };
 
         assert!(params.delivery_option.is_none());
@@ -376,11 +312,13 @@ mod tests {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
             order_id: "order-456".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.0.100".to_owned(),
-            user_agent: "Firefox/121.0".to_owned(),
-            platform: "Linux".to_owned(),
+            context: ConsumerContext {
+                country_code: "GB".to_owned(),
+                zip: "SW1A1AA".to_owned(),
+                ip_address: "192.168.0.100".to_owned(),
+                user_agent: "Firefox/121.0".to_owned(),
+                platform: "Linux".to_owned(),
+            },
         };
 
         assert_eq!(params.order_id, "order-456");
@@ -470,11 +408,6 @@ mod tests {
                 billing_address: None,
                 delivery_option: Some(option.to_owned()),
                 promo_code: None,
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
             };
 
             assert_eq!(params.delivery_option.as_ref().unwrap(), option);
@@ -504,11 +437,6 @@ mod tests {
                 billing_address: None,
                 delivery_option: None,
                 promo_code: Some(code.to_owned()),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
             };
 
             assert_eq!(params.promo_code.as_ref().unwrap(), code);
@@ -530,11 +458,13 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
                 order_id: order_id.to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
             assert_eq!(params.order_id, order_id);

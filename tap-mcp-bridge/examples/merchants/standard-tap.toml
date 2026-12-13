@@ -46,7 +46,7 @@ checkout = "/checkout"
 pagination = "page_based"
 
 # Authentication (optional)
-# Supported types: api_key, bearer, oauth2
+# Supported types: api_key, bearer
 
 # Example: API Key authentication
 # [auth]
@@ -58,10 +58,3 @@ pagination = "page_based"
 # [auth]
 # type = "bearer"
 # env_var = "TAP_MERCHANT_TOKEN"
-
-# Example: OAuth2 client credentials
-# [auth]
-# type = "oauth2"
-# token_url = "https://auth.example-merchant.com/oauth/token"
-# client_id_env = "TAP_OAUTH_CLIENT_ID"
-# client_secret_env = "TAP_OAUTH_CLIENT_SECRET"

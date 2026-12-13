@@ -137,6 +137,8 @@ fn default_connect_timeout_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -420,7 +422,7 @@ mod tests {
         };
         let result = config.validate();
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]
@@ -433,7 +435,7 @@ mod tests {
         };
         let result = config.validate();
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]
@@ -446,7 +448,7 @@ mod tests {
         };
         let result = config.validate();
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]
@@ -459,6 +461,6 @@ mod tests {
         };
         let result = config.validate();
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 }

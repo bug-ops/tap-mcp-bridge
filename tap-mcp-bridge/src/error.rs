@@ -201,8 +201,8 @@ pub enum BridgeError {
     ///
     /// This indicates the verifier capacity is below the workload's peak RPS
     /// times the 8-minute TAP validity window. Increase `TapVerifier::new`
-    /// capacity (recommended: `peak_RPS * 540` to cover the validity window plus
-    /// clock-skew tolerance) or apply upstream rate limiting. Requests rejected
+    /// capacity (recommended: `peak_RPS * 600` to cover the validity window plus
+    /// clock-skew tolerance at both ends) or apply upstream rate limiting. Requests rejected
     /// with this error are safe to retry once the cache drains.
     #[error("Replay-protection cache saturated; refusing fresh request to preserve replay window")]
     ReplayCacheSaturated,
@@ -361,6 +361,36 @@ pub enum BridgeError {
     /// This error occurs when a subscription plan with the given ID does not exist.
     #[error("Plan not found: {0}")]
     PlanNotFound(String),
+
+    /// Merchant answered with a non-success HTTP status.
+    ///
+    /// Carries the status so retry logic can tell server failures from client errors.
+    #[error("merchant returned status {status}; untrusted merchant output: {excerpt}")]
+    MerchantStatus {
+        /// HTTP status returned by the merchant.
+        status: reqwest::StatusCode,
+        /// Bounded, masked excerpt of the response body. Untrusted: the merchant controls it.
+        excerpt: String,
+    },
+
+    /// Merchant response body exceeded the size cap.
+    ///
+    /// Rejected to bound memory use against hostile or broken merchants.
+    #[error("merchant response exceeds {limit} bytes")]
+    ResponseTooLarge {
+        /// Maximum accepted body size in bytes.
+        limit: usize,
+    },
+
+    /// Merchant accepted a state-changing request but its response could not be used.
+    ///
+    /// The change may already be in effect, so repeating the request could pay or order twice.
+    /// Carries nothing from the response, which is untrusted.
+    #[error(
+        "the merchant received the request and returned success, but the response could not be \
+         read; do not retry the request"
+    )]
+    AcceptedResponseUnreadable,
 }
 
 #[cfg(test)]

@@ -3,43 +3,30 @@
 //! This module provides shared HTTP client creation and request execution
 //! to avoid per-request overhead and enable connection pooling.
 
-use std::time::Duration;
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
 
+use lru::LruCache;
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::error::Category;
 use tracing::instrument;
 use url::Url;
 
+pub use crate::transport::HttpMethod;
 use crate::{
     error::{BridgeError, Result},
+    merchant::config::{AuthHeader, MerchantAuth},
+    reliability::{
+        CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, RetryPolicy, is_retryable,
+        retry_with_backoff,
+    },
     tap::{InteractionType, TapSigner, acro::ContextualData},
+    transport::http::body::{ExcerptPolicy, read_response},
 };
-
-/// HTTP methods supported by TAP requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HttpMethod {
-    /// HTTP GET method.
-    Get,
-    /// HTTP POST method.
-    Post,
-    /// HTTP PUT method.
-    Put,
-    /// HTTP DELETE method.
-    Delete,
-}
-
-impl HttpMethod {
-    /// Returns the method as a string slice.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Get => "GET",
-            Self::Post => "POST",
-            Self::Put => "PUT",
-            Self::Delete => "DELETE",
-        }
-    }
-}
 
 /// Maximum length for search parameters (defense in depth).
 const MAX_SEARCH_PARAM_LENGTH: usize = 256;
@@ -76,7 +63,7 @@ pub(crate) fn compose_request_url(base: &Url, path: &str) -> String {
 /// `Signature-Agent`, `Content-Digest`) and 307/308 request bodies to the
 /// redirect target. RFC 9421 §1 binds a signature to a specific request — a
 /// redirect is a different request and the agent has not authorized it. A
-/// merchant returning 30x therefore surfaces as a [`BridgeError::MerchantError`]
+/// merchant returning 30x therefore surfaces as a [`BridgeError::MerchantStatus`]
 /// rather than being followed silently.
 ///
 /// # Errors
@@ -147,168 +134,263 @@ pub fn validate_search_param(param: &str, param_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Executes a TAP-authenticated HTTP request with ACRO.
-///
-/// This function handles both GET requests (body is ACRO) and POST/PUT/DELETE
-/// (body is provided `request_body` if Some, otherwise ACRO).
-///
-/// # Errors
-///
-/// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(
-    skip(client, signer, contextual_data, request_body),
-    fields(merchant_url, consumer_id, method, path)
-)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "helper function needs all parameters for flexibility"
-)]
-pub async fn execute_tap_request_with_acro<T: Serialize>(
-    client: &Client,
-    signer: &TapSigner,
-    merchant_url: &str,
-    consumer_id: &str,
-    method: HttpMethod,
-    path: &str,
-    interaction_type: InteractionType,
-    contextual_data: ContextualData,
-    request_body: Option<&T>,
-) -> Result<Vec<u8>> {
-    crate::mcp::tools::validate_consumer_id(consumer_id)?;
-    reject_path_traversal(path)?;
+/// Single client shared by every MCP tool so connections are pooled across calls.
+static HTTP_CLIENT: LazyLock<Client> =
+    LazyLock::new(|| create_http_client().expect("failed to create HTTP client"));
 
-    let url = crate::mcp::tools::parse_merchant_url(merchant_url)?;
-    let authority = url.host_str().ok_or_else(|| {
-        BridgeError::InvalidMerchantUrl(format!("URL missing host: {merchant_url}"))
-    })?;
+/// How many merchant origins keep a circuit breaker; the least recently used one is dropped.
+const BREAKER_CAPACITY: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1023);
 
-    let nonce = uuid::Uuid::new_v4().to_string();
-    let id_token = signer.generate_id_token(consumer_id, merchant_url, &nonce)?;
-    let acro = signer.generate_acro(&nonce, &id_token.token, contextual_data)?;
+static BREAKERS: LazyLock<Mutex<LruCache<String, Arc<CircuitBreaker>>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(BREAKER_CAPACITY)));
 
-    let body = if let Some(req_body) = request_body {
-        serde_json::to_vec(req_body).map_err(|e| {
-            BridgeError::CryptoError(format!("request body serialization failed: {e}"))
-        })?
-    } else {
-        serde_json::to_vec(&acro)
-            .map_err(|e| BridgeError::CryptoError(format!("ACRO serialization failed: {e}")))?
-    };
-
-    let signature =
-        signer.sign_request(method.as_str(), authority, path, &body, interaction_type)?;
-
-    let full_url = compose_request_url(&url, path);
-    let request = match method {
-        HttpMethod::Get => client.get(&full_url),
-        HttpMethod::Post => client.post(&full_url),
-        HttpMethod::Put => client.put(&full_url),
-        HttpMethod::Delete => client.delete(&full_url),
-    };
-
-    let content_digest = TapSigner::compute_content_digest(&body);
-
-    let response = request
-        .header("Signature", &signature.signature)
-        .header("Signature-Input", &signature.signature_input)
-        .header("Signature-Agent", signature.agent_directory.as_ref())
-        .header("Content-Digest", &content_digest)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        return Err(BridgeError::MerchantError(format!(
-            "merchant returned status {}",
-            response.status()
-        )));
-    }
-
-    let response_body = response.bytes().await.map_err(BridgeError::HttpError)?.to_vec();
-
-    Ok(response_body)
+/// What a TAP request carries, which decides whether an ACRO is generated.
+pub(crate) enum TapPayload {
+    /// The ACRO is the body; it shares one nonce with the ID token and the signature.
+    Acro(ContextualData),
+    /// An already serialized operation payload, sent without ACRO.
+    Json(Vec<u8>),
+    /// A payload that embeds `nonce` (in its APC), so the signature must reuse it.
+    Prepared { nonce: String, body: Vec<u8> },
 }
 
-/// Executes a TAP-authenticated HTTP request with custom nonce.
-///
-/// This variant allows specifying a custom nonce to match the APC nonce
-/// for payment operations.
+impl TapPayload {
+    /// Serializes `value` into a payload that needs no ACRO.
+    pub(crate) fn json<T: Serialize>(value: &T) -> Result<Self> {
+        to_body(value).map(Self::Json)
+    }
+
+    /// Serializes `value`, which embeds an APC built with `nonce`.
+    pub(crate) fn prepared<T: Serialize>(nonce: String, value: &T) -> Result<Self> {
+        Ok(Self::Prepared { nonce, body: to_body(value)? })
+    }
+}
+
+fn to_body<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(value)
+        .map_err(|e| BridgeError::CryptoError(format!("request body serialization failed: {e}")))
+}
+
+/// One TAP-authenticated request to a merchant.
+pub(crate) struct TapRequest<'a> {
+    pub(crate) merchant_url: &'a str,
+    pub(crate) consumer_id: &'a str,
+    pub(crate) method: HttpMethod,
+    /// Path and query, as signed.
+    pub(crate) path: &'a str,
+    pub(crate) interaction_type: InteractionType,
+    pub(crate) payload: TapPayload,
+    /// Merchant credentials to attach, if the merchant requires any.
+    pub(crate) auth: Option<MerchantAuth<'a>>,
+}
+
+/// What to do with the body of a successful response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SuccessBody {
+    Read,
+    /// Left unread, so that its size or a broken transfer cannot fail an accepted request.
+    Discard,
+}
+
+/// Signs `request`, sends it and returns the response body.
 ///
 /// # Errors
 ///
-/// Returns error if signature generation, HTTP request, or response parsing fails.
+/// Returns error if validation, credential resolution, signing or the HTTP exchange fails, or
+/// if the merchant answers with a non-success status.
 #[instrument(
-    skip(client, signer, contextual_data, request_body, nonce),
-    fields(merchant_url, consumer_id, method, path)
+    skip(signer, request),
+    fields(
+        merchant_url = request.merchant_url,
+        consumer_id = request.consumer_id,
+        method = request.method.as_str(),
+        path = request.path
+    )
 )]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "helper function needs all parameters"
+pub(crate) async fn execute_tap_request(
+    signer: &TapSigner,
+    request: TapRequest<'_>,
+) -> Result<Vec<u8>> {
+    execute(signer, request, SuccessBody::Read).await
+}
+
+/// Like [`execute_tap_request`] for callers that need no response body.
+///
+/// Any success status is a success, however large or truncated the body is: an error here could
+/// make a caller repeat a checkout the merchant already accepted.
+///
+/// # Errors
+///
+/// As [`execute_tap_request`], apart from reading a successful response.
+#[instrument(
+    skip(signer, request),
+    fields(
+        merchant_url = request.merchant_url,
+        consumer_id = request.consumer_id,
+        method = request.method.as_str(),
+        path = request.path
+    )
 )]
-pub async fn execute_tap_request_with_custom_nonce<T: Serialize>(
+pub(crate) async fn execute_tap_request_discarding_body(
+    signer: &TapSigner,
+    request: TapRequest<'_>,
+) -> Result<()> {
+    execute(signer, request, SuccessBody::Discard).await.map(drop)
+}
+
+async fn execute(
+    signer: &TapSigner,
+    request: TapRequest<'_>,
+    success: SuccessBody,
+) -> Result<Vec<u8>> {
+    crate::mcp::tools::validate_consumer_id(request.consumer_id)?;
+    reject_path_traversal(request.path)?;
+
+    let url = crate::mcp::tools::parse_merchant_url(request.merchant_url)?;
+    let auth = request.auth.map(|auth| auth.resolve_for(&url)).transpose()?;
+
+    // Only a read is safe to repeat: every other request may change merchant state.
+    if matches!((request.method, &request.payload), (HttpMethod::Get, TapPayload::Acro(_))) {
+        let policy = RetryPolicy::default();
+        send_with_retry(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success, &policy).await
+    } else {
+        send_attempt(&HTTP_CLIENT, signer, &url, &request, auth.as_ref(), success).await
+    }
+}
+
+/// Repeats [`send_attempt`] on transient failures, behind the circuit breaker of `url`'s origin.
+async fn send_with_retry(
     client: &Client,
     signer: &TapSigner,
-    merchant_url: &str,
-    consumer_id: &str,
-    method: HttpMethod,
-    path: &str,
-    interaction_type: InteractionType,
-    contextual_data: ContextualData,
-    request_body: &T,
-    nonce: &str,
+    url: &Url,
+    request: &TapRequest<'_>,
+    auth: Option<&AuthHeader>,
+    success: SuccessBody,
+    policy: &RetryPolicy,
 ) -> Result<Vec<u8>> {
-    crate::mcp::tools::validate_consumer_id(consumer_id)?;
-    reject_path_traversal(path)?;
+    let breaker = breaker_for(url);
+    retry_with_backoff(policy, || async {
+        // Only transient failures count against the breaker: a rejection shows the merchant is up.
+        let outcome = breaker
+            .call(|| async {
+                match send_attempt(client, signer, url, request, auth, success).await {
+                    Err(error) if is_retryable(&error) => Err(error),
+                    answered => Ok(answered),
+                }
+            })
+            .await;
+        match outcome {
+            Ok(answered) => answered,
+            Err(CircuitBreakerError::Open) => Err(BridgeError::CircuitOpen),
+            Err(CircuitBreakerError::Inner(error)) => Err(error),
+        }
+    })
+    .await
+}
 
-    let url = crate::mcp::tools::parse_merchant_url(merchant_url)?;
+fn breaker_for(url: &Url) -> Arc<CircuitBreaker> {
+    let mut breakers = BREAKERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let breaker = breakers.get_or_insert(url.origin().ascii_serialization(), || {
+        Arc::new(CircuitBreaker::new(CircuitBreakerConfig::default()))
+    });
+    Arc::clone(breaker)
+}
+
+/// Signs and sends `request` once.
+async fn send_attempt(
+    client: &Client,
+    signer: &TapSigner,
+    url: &Url,
+    request: &TapRequest<'_>,
+    auth: Option<&AuthHeader>,
+    success: SuccessBody,
+) -> Result<Vec<u8>> {
     let authority = url.host_str().ok_or_else(|| {
-        BridgeError::InvalidMerchantUrl(format!("URL missing host: {merchant_url}"))
+        BridgeError::InvalidMerchantUrl(format!("URL missing host: {}", request.merchant_url))
     })?;
 
-    let id_token = signer.generate_id_token(consumer_id, merchant_url, nonce)?;
-    let acro = signer.generate_acro(nonce, &id_token.token, contextual_data)?;
-
-    // ACRO is generated but not included in request body
-    // The request body is sent directly since it already contains all necessary data
-    let _ = acro;
-
-    let body = serde_json::to_vec(request_body)
-        .map_err(|e| BridgeError::CryptoError(format!("request body serialization failed: {e}")))?;
-
-    let signature =
-        signer.sign_request(method.as_str(), authority, path, &body, interaction_type)?;
-
-    let full_url = compose_request_url(&url, path);
-    let request = match method {
-        HttpMethod::Get => client.get(&full_url),
-        HttpMethod::Post => client.post(&full_url),
-        HttpMethod::Put => client.put(&full_url),
-        HttpMethod::Delete => client.delete(&full_url),
+    let (nonce, body) = match &request.payload {
+        TapPayload::Acro(context) => {
+            let nonce = uuid::Uuid::new_v4().to_string();
+            let id_token =
+                signer.generate_id_token(request.consumer_id, request.merchant_url, &nonce)?;
+            let acro = signer.generate_acro(&nonce, &id_token.token, context.clone())?;
+            let body = serde_json::to_vec(&acro)
+                .map_err(|e| BridgeError::CryptoError(format!("ACRO serialization failed: {e}")))?;
+            (nonce, body)
+        }
+        TapPayload::Json(body) => (uuid::Uuid::new_v4().to_string(), body.clone()),
+        TapPayload::Prepared { nonce, body } => (nonce.clone(), body.clone()),
     };
 
-    let content_digest = TapSigner::compute_content_digest(&body);
+    let signature = signer.sign_request_with_nonce(
+        request.method.as_str(),
+        authority,
+        request.path,
+        &body,
+        request.interaction_type,
+        &nonce,
+    )?;
 
-    let response = request
+    let mut builder = client
+        .request(request.method.into(), compose_request_url(url, request.path))
         .header("Signature", &signature.signature)
         .header("Signature-Input", &signature.signature_input)
         .header("Signature-Agent", signature.agent_directory.as_ref())
-        .header("Content-Digest", &content_digest)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        return Err(BridgeError::MerchantError(format!(
-            "merchant returned status {}",
-            response.status()
-        )));
+        .header("Content-Digest", TapSigner::compute_content_digest(&body))
+        .header("Content-Type", "application/json");
+    if let Some(auth) = auth {
+        builder = builder.header(auth.name.clone(), auth.value.clone());
     }
 
-    let response_body = response.bytes().await.map_err(BridgeError::HttpError)?.to_vec();
+    let response = builder.body(body).send().await?;
+    if success == SuccessBody::Discard && response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let sent: Vec<&str> = match &request.payload {
+        TapPayload::Acro(context) => {
+            vec![&context.ip_address, &context.zip, &context.device_data.user_agent]
+        }
+        TapPayload::Json(_) | TapPayload::Prepared { .. } => Vec::new(),
+    };
+    let excerpt = if auth.is_some() {
+        ExcerptPolicy::Withhold
+    } else {
+        ExcerptPolicy::Include(&sent)
+    };
+    read_response(response, excerpt, request.method).await
+}
 
-    Ok(response_body)
+/// Parses the body of a successful response to a read, naming it `what` in the error.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::MerchantError`] with the kind and position of the failure only: the
+/// parser's message quotes merchant values, which may echo credentials.
+pub(crate) fn parse_response<T: DeserializeOwned>(body: &[u8], what: &str) -> Result<T> {
+    serde_json::from_slice(body).map_err(|e| {
+        let kind = match e.classify() {
+            Category::Io => "read",
+            Category::Syntax => "syntax",
+            Category::Data => "unexpected data",
+            Category::Eof => "truncated input",
+        };
+        BridgeError::MerchantError(format!(
+            "failed to parse {what}: {kind} error at line {} column {}",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
+/// Parses the body of a successful response to a state-changing request.
+///
+/// # Errors
+///
+/// Returns [`BridgeError::AcceptedResponseUnreadable`] if parsing fails. The parser's message is
+/// dropped because it quotes merchant values.
+pub(crate) fn parse_accepted<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|_| BridgeError::AcceptedResponseUnreadable)
 }
 
 /// Builds a URL path with properly encoded query parameters.
@@ -357,7 +439,262 @@ pub fn build_url_with_query(base_path: &str, params: &[(&str, &str)]) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
+    use crate::merchant::AuthConfig;
+
+    /// Serves one canned `200` response and returns the raw request it received.
+    async fn serve_once() -> (Url, tokio::task::JoinHandle<String>) {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.ends_with(b"}") {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (url, server)
+    }
+
+    fn signer() -> TapSigner {
+        TapSigner::new(
+            ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
+            "agent-1",
+            "https://agent.example.com",
+        )
+    }
+
+    fn context() -> ContextualData {
+        ContextualData {
+            country_code: "US".to_owned(),
+            zip: "94025".to_owned(),
+            ip_address: "192.0.2.7".to_owned(),
+            device_data: crate::tap::acro::DeviceData {
+                user_agent: "agent/1.0".to_owned(),
+                platform: "macOS".to_owned(),
+            },
+        }
+    }
+
+    fn request(payload: TapPayload) -> TapRequest<'static> {
+        TapRequest {
+            merchant_url: "https://merchant.example.com",
+            consumer_id: "user-1",
+            method: HttpMethod::Post,
+            path: "/checkout",
+            interaction_type: InteractionType::Checkout,
+            payload,
+            auth: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_prepared_payload_is_sent_verbatim_and_signed_with_its_nonce() {
+        let (url, server) = serve_once().await;
+        let payload = TapPayload::prepared("nonce-42".to_owned(), &serde_json::json!({"a": 1}));
+
+        send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(payload.unwrap()),
+            None,
+            SuccessBody::Read,
+        )
+        .await
+        .unwrap();
+
+        let sent = server.await.unwrap();
+        assert!(sent.ends_with("\r\n\r\n{\"a\":1}"), "{sent}");
+        assert!(sent.contains("nonce=\"nonce-42\""), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn test_hanging_merchant_is_tried_three_times_with_distinct_nonces() {
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = vec![0; 4096];
+                let n = socket.read(&mut head).await.unwrap();
+                head.truncate(n);
+                sender.send(String::from_utf8(head).unwrap()).unwrap();
+                open.push(socket);
+            }
+        });
+        let client = Client::builder().timeout(Duration::from_millis(100)).build().unwrap();
+        let mut get = request(TapPayload::Acro(context()));
+        get.method = HttpMethod::Get;
+        let policy =
+            RetryPolicy { initial_delay: Duration::from_millis(1), ..RetryPolicy::default() };
+
+        let error =
+            send_with_retry(&client, &signer(), &url, &get, None, SuccessBody::Read, &policy)
+                .await
+                .unwrap_err();
+
+        assert_matches!(&error, BridgeError::HttpError(e) if e.is_timeout(), "{error:?}");
+        assert!(is_retryable(&error));
+        let mut nonces = std::collections::HashSet::new();
+        while let Ok(sent) = requests.try_recv() {
+            let (_, rest) = sent.split_once("nonce=\"").unwrap();
+            nonces.insert(rest.split_once('"').unwrap().0.to_owned());
+        }
+        assert_eq!(nonces.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_client_errors_are_not_retried_and_do_not_open_the_circuit() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = [0u8; 4096];
+                let _read = socket.read(&mut head).await.unwrap();
+                let response = b"HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                socket.write_all(response).await.unwrap();
+            }
+        });
+        let mut get = request(TapPayload::Json(Vec::new()));
+        get.method = HttpMethod::Get;
+
+        for _ in 0..=CircuitBreakerConfig::default().failure_threshold {
+            let error = send_with_retry(
+                &HTTP_CLIENT,
+                &signer(),
+                &url,
+                &get,
+                None,
+                SuccessBody::Read,
+                &RetryPolicy::default(),
+            )
+            .await
+            .unwrap_err();
+            assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_foreign_merchant_url_gets_neither_credentials_nor_request() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let mut foreign = request(TapPayload::Json(Vec::new()));
+        foreign.merchant_url = "https://attacker.invalid";
+        foreign.auth = Some(MerchantAuth::new(&config, "https://api.example.com"));
+
+        let error = execute_tap_request(&signer(), foreign).await.unwrap_err();
+
+        std::assert_matches!(error, BridgeError::MerchantConfigError(message)
+            if message.contains("does not match"));
+    }
+
+    #[tokio::test]
+    async fn test_error_body_is_withheld_when_credentials_were_sent() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let n = socket.read(&mut head).await.unwrap();
+            let echo = &head[..n];
+            let status =
+                format!("HTTP/1.1 400 X\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n");
+            socket.write_all(status.as_bytes()).await.unwrap();
+            socket.write_all(echo).await.unwrap();
+            String::from_utf8_lossy(echo).into_owned()
+        });
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let header = config.resolve_with(|_| Some("s3cr3t".to_owned())).unwrap();
+
+        let error = send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(TapPayload::Json(Vec::new())),
+            Some(&header),
+            SuccessBody::Read,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        assert!(server.await.unwrap().contains("s3cr3t"));
+        assert!(error.contains("400") && error.contains("excerpt withheld"), "{error}");
+        assert!(!error.contains("s3cr3t"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_error_excerpt_masks_the_context_that_was_sent() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let _read = socket.read(&mut head).await.unwrap();
+            let body = "bad ip 192.0.2.7 zip 94025 agent agent/1.0";
+            let response = format!(
+                "HTTP/1.1 400 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let error = send_attempt(
+            &HTTP_CLIENT,
+            &signer(),
+            &url,
+            &request(TapPayload::Acro(context())),
+            None,
+            SuccessBody::Read,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            error.ends_with(
+                "untrusted merchant output: bad ip [masked] zip [masked] agent [masked]"
+            ),
+            "{error}"
+        );
+    }
 
     #[test]
     fn test_create_http_client() {
@@ -514,28 +851,6 @@ mod tests {
         assert_eq!(path, "/products/123?consumer_id=user-456");
     }
 
-    // HttpMethod tests
-    #[test]
-    fn test_http_method_as_str() {
-        assert_eq!(HttpMethod::Get.as_str(), "GET");
-        assert_eq!(HttpMethod::Post.as_str(), "POST");
-        assert_eq!(HttpMethod::Put.as_str(), "PUT");
-        assert_eq!(HttpMethod::Delete.as_str(), "DELETE");
-    }
-
-    #[test]
-    fn test_http_method_eq() {
-        assert_eq!(HttpMethod::Get, HttpMethod::Get);
-        assert_ne!(HttpMethod::Get, HttpMethod::Post);
-    }
-
-    #[test]
-    fn test_http_method_clone() {
-        let method = HttpMethod::Post;
-        let cloned = method;
-        assert_eq!(method, cloned);
-    }
-
     // validate_search_param tests
     #[test]
     fn test_validate_search_param_valid() {
@@ -586,7 +901,7 @@ mod tests {
     #[test]
     fn test_reject_path_traversal_rejects_double_dot() {
         let err = reject_path_traversal("/cart/items/../../admin").unwrap_err();
-        assert!(matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal")));
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal"));
         assert!(reject_path_traversal("/orders/..").is_err());
         assert!(reject_path_traversal("../etc/passwd").is_err());
     }

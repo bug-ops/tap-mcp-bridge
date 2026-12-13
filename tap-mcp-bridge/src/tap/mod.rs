@@ -158,6 +158,12 @@
 //! This implementation satisfies all TAP specification requirements for secure
 //! agent-to-merchant authentication and payment processing.
 
+use ed25519_dalek::SigningKey;
+use serde::Serialize;
+use signature::Signer;
+
+use crate::error::{BridgeError, Result};
+
 /// Maximum validity window for TAP signatures (8 minutes in seconds).
 ///
 /// Per TAP specification, signatures cannot be valid for more than 480 seconds (8 minutes).
@@ -170,6 +176,20 @@ pub(crate) const TAP_MAX_VALIDITY_WINDOW_SECS: u64 = 480;
 /// between systems. This prevents legitimate requests from being rejected
 /// due to minor clock differences.
 pub(crate) const CLOCK_SKEW_TOLERANCE_SECS: u64 = 60;
+
+/// Canonical JSON of a signed object's fields, excluding its `signature`.
+fn canonical_json<T: Serialize>(object: &str, unsigned: &T) -> Result<String> {
+    serde_json::to_string(unsigned)
+        .map_err(|e| BridgeError::CryptoError(format!("{object} JSON serialization failed: {e}")))
+}
+
+/// Signs a signature base with Ed25519 and encodes it as unpadded base64url.
+fn sign_base(base: &str, signing_key: &SigningKey) -> String {
+    base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        signing_key.sign(base.as_bytes()).to_bytes(),
+    )
+}
 
 pub mod acro;
 pub mod apc;

@@ -7,6 +7,7 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr},
 };
 
+use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use serde::Deserialize;
 use url::{Host, Url};
 
@@ -65,7 +66,6 @@ impl MerchantConfig {
     /// - Endpoint templates must not contain path traversal sequences
     /// - Field mapping names must not contain injection patterns
     /// - Environment variable names in auth config must be alphanumeric
-    /// - `OAuth2` token URLs must be HTTPS
     ///
     /// # Errors
     ///
@@ -99,6 +99,9 @@ impl MerchantConfig {
         // Validate auth configuration
         if let Some(ref auth) = self.auth {
             auth.validate()?;
+            if self.base_url.is_empty() {
+                return Err(BridgeError::MerchantConfigError(NO_BASE_URL.to_owned()));
+            }
         }
 
         Ok(())
@@ -110,7 +113,7 @@ impl MerchantConfig {
     }
 }
 
-/// Shared HTTPS URL validator used for `base_url` and OAuth token URLs.
+/// HTTPS URL validator used for `base_url`.
 ///
 /// Rejects:
 /// - non-HTTPS schemes
@@ -382,6 +385,47 @@ pub(crate) fn validate_field_name(context: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+const NO_BASE_URL: &str = "merchant credentials require a base_url";
+const ORIGIN_MISMATCH: &str =
+    "merchant_url does not match the merchant's configured base_url; credentials not sent";
+
+/// A merchant's credentials, bound to the origin they were configured for.
+///
+/// The merchant URL of a request comes from the caller, so credentials are only released to a URL
+/// with the same origin as the configured `base_url`.
+#[derive(Debug, Clone, Copy)]
+pub struct MerchantAuth<'a> {
+    config: &'a AuthConfig,
+    base_url: &'a str,
+}
+
+impl<'a> MerchantAuth<'a> {
+    pub(crate) fn new(config: &'a AuthConfig, base_url: &'a str) -> Self {
+        Self { config, base_url }
+    }
+
+    /// Builds the credential header for a request to `url` from the process environment.
+    pub(crate) fn resolve_for(self, url: &Url) -> Result<AuthHeader> {
+        self.resolve_for_with(url, |name| std::env::var(name).ok())
+    }
+
+    /// Like [`resolve_for`](Self::resolve_for), reading the secret through `lookup`.
+    ///
+    /// The origin is checked first, so the secret is not even read for a foreign URL.
+    pub(crate) fn resolve_for_with<F>(self, url: &Url, lookup: F) -> Result<AuthHeader>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if self.base_url.is_empty() {
+            return Err(BridgeError::MerchantConfigError(NO_BASE_URL.to_owned()));
+        }
+        if !Url::parse(self.base_url).is_ok_and(|base| base.origin() == url.origin()) {
+            return Err(BridgeError::MerchantConfigError(ORIGIN_MISMATCH.to_owned()));
+        }
+        self.config.resolve_with(lookup)
+    }
+}
+
 /// Authentication configuration.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -398,15 +442,17 @@ pub enum AuthConfig {
         /// Environment variable containing the token.
         env_var: String,
     },
-    /// `OAuth2` client credentials.
-    OAuth2 {
-        /// Token endpoint URL.
-        token_url: String,
-        /// Client ID environment variable.
-        client_id_env: String,
-        /// Client secret environment variable.
-        client_secret_env: String,
-    },
+}
+
+/// Header carrying a merchant credential, ready to attach to a request.
+///
+/// The value is marked sensitive, so it never shows up in `Debug` output.
+#[derive(Debug)]
+pub(crate) struct AuthHeader {
+    /// Header name.
+    pub(crate) name: HeaderName,
+    /// Header value holding the secret.
+    pub(crate) value: HeaderValue,
 }
 
 impl AuthConfig {
@@ -414,8 +460,8 @@ impl AuthConfig {
     ///
     /// Checks that:
     /// - Environment variable names are alphanumeric with underscores only
-    /// - `OAuth2` token URLs use HTTPS
     /// - Header names do not contain injection characters
+    /// - API key headers do not replace a TAP or message framing header
     ///
     /// # Errors
     ///
@@ -425,17 +471,48 @@ impl AuthConfig {
             Self::ApiKey { header, env_var } => {
                 validate_env_var_name(env_var)?;
                 validate_header_name(header)?;
+                reject_reserved_header(header)?;
             }
             Self::Bearer { env_var } => {
                 validate_env_var_name(env_var)?;
             }
-            Self::OAuth2 { token_url, client_id_env, client_secret_env } => {
-                validate_env_var_name(client_id_env)?;
-                validate_env_var_name(client_secret_env)?;
-                validate_oauth_token_url(token_url)?;
-            }
         }
         Ok(())
+    }
+
+    /// Builds the header from the secret returned by `lookup`.
+    ///
+    /// Fails when the secret is missing or empty, so that a request is never
+    /// sent without the configured authentication.
+    pub(crate) fn resolve_with<F>(&self, lookup: F) -> Result<AuthHeader>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        // Configurations built in code skip `MerchantConfig::validate`.
+        self.validate()?;
+        let (Self::ApiKey { env_var, .. } | Self::Bearer { env_var }) = self;
+        let secret = lookup(env_var).filter(|secret| !secret.is_empty()).ok_or_else(|| {
+            BridgeError::MerchantConfigError(format!("environment variable {env_var} is not set"))
+        })?;
+
+        let (name, text) = match self {
+            Self::ApiKey { header, .. } => {
+                let name = HeaderName::from_bytes(header.as_bytes()).map_err(|_| {
+                    BridgeError::MerchantConfigError(format!("invalid header name: {header}"))
+                })?;
+                (name, secret)
+            }
+            Self::Bearer { .. } => (AUTHORIZATION, format!("Bearer {secret}")),
+        };
+
+        let mut value = HeaderValue::from_str(&text).map_err(|_| {
+            BridgeError::MerchantConfigError(format!(
+                "environment variable {env_var} is not a valid header value"
+            ))
+        })?;
+        value.set_sensitive(true);
+
+        Ok(AuthHeader { name, value })
     }
 }
 
@@ -485,9 +562,24 @@ fn validate_header_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validates an `OAuth2` token URL.
-fn validate_oauth_token_url(url: &str) -> Result<()> {
-    validate_https_url("OAuth2 token_url", url)
+/// Headers owned by TAP signing and HTTP framing.
+const RESERVED_HEADERS: [&str; 8] = [
+    "signature",
+    "signature-input",
+    "signature-agent",
+    "content-digest",
+    "content-type",
+    "content-length",
+    "host",
+    "transfer-encoding",
+];
+
+/// Rejects a credential header that would collide with one the bridge sets.
+fn reject_reserved_header(name: &str) -> Result<()> {
+    if RESERVED_HEADERS.iter().any(|reserved| name.eq_ignore_ascii_case(reserved)) {
+        return Err(BridgeError::MerchantConfigError(format!("header name is reserved: {name}")));
+    }
+    Ok(())
 }
 
 /// Pagination style used by merchant.
@@ -509,6 +601,8 @@ pub enum PaginationStyle {
     reason = "test code uses unreachable for expected-path assertions"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -614,7 +708,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::OffsetBased));
+        assert_matches!(config.pagination, PaginationStyle::OffsetBased);
     }
 
     #[test]
@@ -625,7 +719,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::PageBased));
+        assert_matches!(config.pagination, PaginationStyle::PageBased);
     }
 
     #[test]
@@ -662,30 +756,7 @@ mod tests {
         assert!(config.endpoints.products.is_some());
         assert!(config.field_mappings.request.contains_key("consumer_id"));
         assert!(config.auth.is_some());
-        assert!(matches!(config.pagination, PaginationStyle::OffsetBased));
-    }
-
-    #[test]
-    fn test_auth_config_oauth2() {
-        let toml = r#"
-            name = "OAuth Merchant"
-            base_url = "https://test.com"
-
-            [auth]
-            type = "o_auth2"
-            token_url = "https://auth.test.com/token"
-            client_id_env = "CLIENT_ID"
-            client_secret_env = "CLIENT_SECRET"
-        "#;
-
-        let config: MerchantConfig = toml::from_str(toml).unwrap();
-        let Some(AuthConfig::OAuth2 { token_url, client_id_env, client_secret_env }) = config.auth
-        else {
-            unreachable!("expected OAuth2 auth config")
-        };
-        assert_eq!(token_url, "https://auth.test.com/token");
-        assert_eq!(client_id_env, "CLIENT_ID");
-        assert_eq!(client_secret_env, "CLIENT_SECRET");
+        assert_matches!(config.pagination, PaginationStyle::OffsetBased);
     }
 
     #[test]
@@ -737,7 +808,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::CursorBased));
+        assert_matches!(config.pagination, PaginationStyle::CursorBased);
     }
 
     #[test]
@@ -946,44 +1017,6 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_oauth2_http_token_url_rejected() {
-        let config = MerchantConfig {
-            name: "Test".to_owned(),
-            base_url: "https://api.example.com".to_owned(),
-            auth: Some(AuthConfig::OAuth2 {
-                token_url: "http://auth.example.com/token".to_owned(),
-                client_id_env: "CLIENT_ID".to_owned(),
-                client_secret_env: "CLIENT_SECRET".to_owned(),
-            }),
-            ..Default::default()
-        };
-
-        let result = config.validate();
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("HTTPS"));
-    }
-
-    #[test]
-    fn test_validate_oauth2_localhost_token_url_rejected() {
-        let config = MerchantConfig {
-            name: "Test".to_owned(),
-            base_url: "https://api.example.com".to_owned(),
-            auth: Some(AuthConfig::OAuth2 {
-                token_url: "https://localhost/token".to_owned(),
-                client_id_env: "CLIENT_ID".to_owned(),
-                client_secret_env: "CLIENT_SECRET".to_owned(),
-            }),
-            ..Default::default()
-        };
-
-        let result = config.validate();
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("localhost"));
-    }
-
-    #[test]
     fn test_validate_header_name_invalid_chars() {
         let config = MerchantConfig {
             name: "Test".to_owned(),
@@ -1030,19 +1063,6 @@ mod tests {
             ..Default::default()
         };
         assert!(config.validate().is_ok());
-
-        // Valid OAuth2
-        let config = MerchantConfig {
-            name: "Test".to_owned(),
-            base_url: "https://api.example.com".to_owned(),
-            auth: Some(AuthConfig::OAuth2 {
-                token_url: "https://auth.example.com/oauth/token".to_owned(),
-                client_id_env: "OAUTH_CLIENT_ID".to_owned(),
-                client_secret_env: "OAUTH_CLIENT_SECRET".to_owned(),
-            }),
-            ..Default::default()
-        };
-        assert!(config.validate().is_ok());
     }
 
     #[test]
@@ -1084,19 +1104,6 @@ mod tests {
         MerchantConfig {
             name: "Test".to_owned(),
             base_url: base_url.to_owned(),
-            ..Default::default()
-        }
-    }
-
-    fn config_with_oauth_token_url(token_url: &str) -> MerchantConfig {
-        MerchantConfig {
-            name: "Test".to_owned(),
-            base_url: "https://api.example.com".to_owned(),
-            auth: Some(AuthConfig::OAuth2 {
-                token_url: token_url.to_owned(),
-                client_id_env: "CLIENT_ID".to_owned(),
-                client_secret_env: "CLIENT_SECRET".to_owned(),
-            }),
             ..Default::default()
         }
     }
@@ -1148,22 +1155,14 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_oauth_token_url_rejects_bracketed_ipv6_loopback() {
-        let result = config_with_oauth_token_url("https://[::1]/token").validate();
-        assert!(result.is_err(), "[::1] should be rejected for OAuth2 token URL");
+    fn test_validate_base_url_rejects_bracketed_ipv6_loopback() {
+        let result = config_with_base_url("https://[::1]/api").validate();
+        assert!(result.is_err(), "[::1] should be rejected");
     }
 
     #[test]
-    fn test_validate_oauth_token_url_rejects_userinfo() {
-        let result =
-            config_with_oauth_token_url("https://user:pass@idp.example.com/token").validate();
-        assert!(result.is_err(), "OAuth2 token URL with userinfo should be rejected");
-        assert!(result.unwrap_err().to_string().contains("userinfo"));
-    }
-
-    #[test]
-    fn test_validate_oauth_token_url_rejects_port_zero() {
-        let result = config_with_oauth_token_url("https://idp.example.com:0/token").validate();
+    fn test_validate_base_url_rejects_port_zero() {
+        let result = config_with_base_url("https://merchant.example.com:0/api").validate();
         assert!(result.is_err(), "port 0 should be rejected");
         assert!(result.unwrap_err().to_string().contains("port 0"));
     }
@@ -1214,5 +1213,86 @@ mod tests {
         let result = config_with_field_request_key("").validate();
         assert!(result.is_err(), "empty field name should be rejected");
         assert!(result.unwrap_err().to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn test_resolve_for_releases_credentials_only_to_the_base_url_origin() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let auth = MerchantAuth::new(&config, "https://api.example.com/v1");
+        let resolve = |url: &str| {
+            auth.resolve_for_with(&Url::parse(url).unwrap(), |_| Some("s3cr3t".to_owned()))
+        };
+
+        for same in ["https://api.example.com", "https://API.example.com:443/other"] {
+            assert!(resolve(same).is_ok(), "{same}");
+        }
+        for foreign in [
+            "https://attacker.example",
+            "https://api.example.com.attacker.example",
+            "https://sub.api.example.com",
+            "https://api.example.com:8443",
+            "http://api.example.com",
+        ] {
+            let error = resolve(foreign).unwrap_err().to_string();
+            assert!(error.contains(ORIGIN_MISMATCH), "{foreign}: {error}");
+            assert!(!error.contains("attacker") && !error.contains("s3cr3t"), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_resolve_for_without_usable_base_url_does_not_read_the_secret() {
+        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let url = Url::parse("https://api.example.com").unwrap();
+
+        for base_url in ["", "not a url", "data:text/plain,x"] {
+            let result = MerchantAuth::new(&config, base_url)
+                .resolve_for_with(&url, |_| unreachable!("secret read for {base_url}"));
+            assert!(result.is_err(), "{base_url}");
+        }
+    }
+
+    #[test]
+    fn test_auth_requires_base_url() {
+        let config = MerchantConfig {
+            auth: Some(AuthConfig::Bearer { env_var: "TOKEN".to_owned() }),
+            ..Default::default()
+        };
+
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains(NO_BASE_URL), "{error}");
+    }
+
+    #[test]
+    fn test_resolve_with_rejects_reserved_header_of_unvalidated_config() {
+        let auth = AuthConfig::ApiKey { header: "Signature".to_owned(), env_var: "KEY".to_owned() };
+
+        assert!(auth.resolve_with(|_| Some("k".to_owned())).is_err());
+    }
+
+    #[test]
+    fn test_resolve_with_bearer_marks_value_sensitive() {
+        let auth = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        let header = auth.resolve_with(|_| Some("s3cr3t".to_owned())).unwrap();
+        assert_eq!(header.name, AUTHORIZATION);
+        assert_eq!(header.value, "Bearer s3cr3t");
+        assert!(!format!("{header:?}").contains("s3cr3t"));
+    }
+
+    #[test]
+    fn test_resolve_with_api_key_uses_configured_header() {
+        let auth = AuthConfig::ApiKey { header: "X-Api-Key".to_owned(), env_var: "KEY".to_owned() };
+        let header = auth.resolve_with(|name| (name == "KEY").then(|| "k".to_owned())).unwrap();
+        assert_eq!(header.name.as_str(), "x-api-key");
+        assert_eq!(header.value, "k");
+    }
+
+    #[test]
+    fn test_resolve_with_missing_empty_or_invalid_secret_fails_closed() {
+        let auth = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+        for secret in [None, Some(""), Some("s3cr3t\r\nX: y")] {
+            let error = auth.resolve_with(|_| secret.map(str::to_owned)).unwrap_err();
+            assert_matches!(error, BridgeError::MerchantConfigError(_), "{error:?}");
+            assert!(!error.to_string().contains("s3cr3t"), "{error}");
+        }
     }
 }

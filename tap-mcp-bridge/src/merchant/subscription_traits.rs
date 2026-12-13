@@ -181,6 +181,10 @@ impl MerchantApi for DefaultSubscriptionMerchant {
         self.base.field_mapper()
     }
 
+    fn auth_config(&self) -> Option<crate::merchant::MerchantAuth<'_>> {
+        self.base.auth_config()
+    }
+
     fn to_standard_catalog(
         &self,
         catalog: Self::ProductCatalog,
@@ -316,6 +320,25 @@ impl SubscriptionMerchantApi for DefaultSubscriptionMerchant {
 mod tests {
     use super::*;
     use crate::merchant::DefaultMerchant;
+
+    #[test]
+    fn test_subscription_merchant_exposes_base_auth_config() {
+        let base = DefaultMerchant::from_toml(
+            "name = \"M\"\nbase_url = \"https://api.example.com\"\n[auth]\ntype = \
+             \"api_key\"\nheader = \"X-Api-Key\"\nenv_var = \"KEY\"\n",
+        )
+        .unwrap();
+        let merchant = DefaultSubscriptionMerchant::new(base);
+
+        let url = url::Url::parse("https://api.example.com").unwrap();
+        let header = merchant
+            .auth_config()
+            .unwrap()
+            .resolve_for_with(&url, |name| (name == "KEY").then(|| "k".to_owned()))
+            .unwrap();
+
+        assert_eq!(header.name, "x-api-key");
+    }
 
     // ========================================================================
     // PlanQueryParams Tests
@@ -514,7 +537,7 @@ mod tests {
                 billing_cycle: crate::mcp::subscriptions::models::BillingCycle::Monthly {
                     anchor_day: 1,
                 },
-                currency: "USD".to_owned(),
+                currency: "USD".parse().unwrap(),
                 current_period_amount: rust_decimal::Decimal::new(999, 2),
                 payment_method_id: None,
                 metadata: serde_json::Value::Null,

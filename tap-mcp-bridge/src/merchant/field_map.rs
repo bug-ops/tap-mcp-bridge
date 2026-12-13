@@ -83,6 +83,8 @@ impl FieldMapper for ConfigurableFieldMapper {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -321,7 +323,7 @@ mod tests {
         let result = mapper.map_request_field("test");
 
         // Verify it's actually borrowed
-        assert!(matches!(result, Cow::Borrowed(_)), "expected Borrowed, got Owned");
+        assert_matches!(result, Cow::Borrowed(_), "expected Borrowed, got Owned");
     }
 
     #[test]
@@ -337,7 +339,7 @@ mod tests {
         let result = mapper.map_request_field("test");
 
         // Verify it's actually owned when mapped
-        assert!(matches!(result, Cow::Owned(_)), "expected Owned, got Borrowed");
+        assert_matches!(result, Cow::Owned(_), "expected Owned, got Borrowed");
     }
 
     #[test]
@@ -349,6 +351,6 @@ mod tests {
         let result = mapper.map_request_field("unmapped");
 
         // Verify it's borrowed when not mapped
-        assert!(matches!(result, Cow::Borrowed(_)), "expected Borrowed, got Owned");
+        assert_matches!(result, Cow::Borrowed(_), "expected Borrowed, got Owned");
     }
 }

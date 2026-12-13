@@ -1,6 +1,6 @@
 # Spec 019 — `observability` Subsystem: Logging, Health Checks, Metrics
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; metrics unwired; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -64,6 +64,7 @@ the actual request path.
 | FR-3 | WHEN `HealthReport::to_json` serializes a report THE SYSTEM SHALL build it via `serde_json::json!` in a way that preserves key order (a fix for a prior key-ordering regression, #138/#139) | must |
 | FR-4 | WHEN `Metrics::to_prometheus` is called THE SYSTEM SHALL render counters in Prometheus text exposition format with names prefixed `tap_` (e.g. `tap_checkout_requests_total`) | must |
 | FR-5 | THE SYSTEM SHALL NOT currently construct or increment any `Metrics` counter from `tap-mcp-server/src/main.rs` — the `verify_agent_identity` tool's response sets `metrics: None` with an explicit `// TODO` marker | must (documents current state) |
+| FR-6 | WHEN any `RUST_LOG` directive enables `debug` or `trace` for `rmcp` targets THE SYSTEM SHALL still drop their events and spans below `info`, so that tool arguments (card, bank account and wallet data) never reach the logs | must |
 
 ## 4. Non-Functional Requirements
 
@@ -95,7 +96,7 @@ the actual request path.
 
 ## 7. Open Questions
 
-- `[NEEDS CLARIFICATION: is Prometheus metrics integration still planned (README/CHANGELOG reference it as a "production feature"), and if so, is a pull-based scrape endpoint or push-based exporter the intended design? This determines whether main.rs needs a second listener alongside the MCP stdio transport.]`
+- `[NEEDS CLARIFICATION: is Prometheus metrics integration still planned (the documentation no longer claims a metrics endpoint, #238), and if so, is a pull-based scrape endpoint or push-based exporter the intended design? This determines whether main.rs needs a second listener alongside the MCP stdio transport.]`
 - `[NEEDS CLARIFICATION: should this module move into the tap-mcp-bridge library (so any binary embedding the bridge gets the same health/metrics shape), or does it stay tap-mcp-server-specific by design?]`
 
 ## 8. See Also

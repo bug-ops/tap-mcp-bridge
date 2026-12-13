@@ -9,7 +9,7 @@ use crate::{
     mcp::models,
     merchant::{
         ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver, FieldMapper,
-        MerchantApi, MerchantConfig,
+        MerchantApi, MerchantAuth, MerchantConfig,
     },
 };
 
@@ -91,6 +91,11 @@ impl MerchantApi for DefaultMerchant {
         &self.field_mapper
     }
 
+    fn auth_config(&self) -> Option<MerchantAuth<'_>> {
+        let auth = self.config.auth.as_ref()?;
+        Some(MerchantAuth::new(auth, &self.config.base_url))
+    }
+
     // Conversion is identity for default merchant
     fn to_standard_catalog(&self, catalog: Self::ProductCatalog) -> Result<models::ProductCatalog> {
         Ok(catalog)
@@ -119,6 +124,8 @@ impl MerchantApi for DefaultMerchant {
     reason = "test code uses unreachable for expected-path assertions"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -199,7 +206,7 @@ mod tests {
             name: "Test Product".to_owned(),
             description: "A test product".to_owned(),
             price: Decimal::new(1999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![],
             inventory: Some(100),
@@ -215,7 +222,7 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: None,
             total: Decimal::new(5400, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
         let result = merchant.to_standard_cart(cart.clone()).unwrap();
         assert_eq!(result.cart_id, cart.cart_id);
@@ -238,7 +245,7 @@ mod tests {
             tax: Decimal::new(850, 2),
             shipping: Decimal::new(500, 2),
             total: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             shipping_address: address.clone(),
             billing_address: address,
             created_at: Utc::now(),
@@ -252,7 +259,7 @@ mod tests {
             status: models::PaymentStatus::Approved,
             order_id: "order-789".to_owned(),
             amount: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             message: Some("Payment successful".to_owned()),
         };
         let result = merchant.to_standard_payment(payment.clone()).unwrap();
@@ -392,19 +399,6 @@ mod tests {
         "#;
         let merchant = DefaultMerchant::from_toml(toml_bearer).unwrap();
         assert!(merchant.config().auth.is_some());
-
-        let toml_oauth2 = r#"
-            name = "Test"
-            base_url = "https://test.com"
-
-            [auth]
-            type = "o_auth2"
-            token_url = "https://auth.test.com/token"
-            client_id_env = "CLIENT_ID"
-            client_secret_env = "CLIENT_SECRET"
-        "#;
-        let merchant = DefaultMerchant::from_toml(toml_oauth2).unwrap();
-        assert!(merchant.config().auth.is_some());
     }
 
     #[test]
@@ -422,7 +416,7 @@ mod tests {
             tax: rust_decimal::Decimal::ZERO,
             shipping: None,
             total: rust_decimal::Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
         let result = merchant.to_standard_cart(cart.clone()).unwrap();
         assert!(result.items.is_empty());
@@ -448,10 +442,7 @@ mod tests {
             pagination = "page_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_page).unwrap();
-        assert!(matches!(
-            merchant.config().pagination,
-            crate::merchant::PaginationStyle::PageBased
-        ));
+        assert_matches!(merchant.config().pagination, crate::merchant::PaginationStyle::PageBased);
 
         let toml_offset = r#"
             name = "Test"
@@ -459,10 +450,10 @@ mod tests {
             pagination = "offset_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_offset).unwrap();
-        assert!(matches!(
+        assert_matches!(
             merchant.config().pagination,
             crate::merchant::PaginationStyle::OffsetBased
-        ));
+        );
 
         let toml_cursor = r#"
             name = "Test"
@@ -470,9 +461,9 @@ mod tests {
             pagination = "cursor_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_cursor).unwrap();
-        assert!(matches!(
+        assert_matches!(
             merchant.config().pagination,
             crate::merchant::PaginationStyle::CursorBased
-        ));
+        );
     }
 }

@@ -24,6 +24,7 @@ use tap_mcp_bridge::{
     error::Result,
     mcp::{
         cart::{AddToCartParams, GetCartParams, UpdateCartItemParams},
+        context::ConsumerContext,
         models::Address,
         orders::CreateOrderParams,
         payment::{PaymentMethodParams, ProcessPaymentParams},
@@ -75,11 +76,13 @@ async fn main() -> Result<()> {
     let _catalog_params = GetProductsParams {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
+        context: ConsumerContext {
+            country_code: country_code.to_owned(),
+            zip: zip.to_owned(),
+            ip_address: ip_address.to_owned(),
+            user_agent: user_agent.to_owned(),
+            platform: platform.to_owned(),
+        },
         category: Some("electronics".to_owned()),
         search: Some("laptop".to_owned()),
         page: Some(1),
@@ -101,11 +104,13 @@ async fn main() -> Result<()> {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
         product_id: "prod-laptop-15".to_owned(),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
+        context: ConsumerContext {
+            country_code: country_code.to_owned(),
+            zip: zip.to_owned(),
+            ip_address: ip_address.to_owned(),
+            user_agent: user_agent.to_owned(),
+            platform: platform.to_owned(),
+        },
     };
 
     println!("Fetching product details for: prod-laptop-15...");
@@ -125,11 +130,6 @@ async fn main() -> Result<()> {
         product_id: "prod-laptop-15".to_owned(),
         variant_id: Some("var-16gb-512gb".to_owned()),
         quantity: 1,
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
     };
 
     println!("Adding laptop to cart (variant: 16GB RAM, 512GB SSD)...");
@@ -155,11 +155,6 @@ async fn main() -> Result<()> {
         product_id: "prod-mouse-wireless".to_owned(),
         variant_id: None,
         quantity: 2,
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
     };
 
     println!("Adding wireless mouse (quantity: 2) to cart...");
@@ -178,11 +173,6 @@ async fn main() -> Result<()> {
         cart_id: cart_id.to_owned(),
         item_id: "item-mouse-001".to_owned(),
         quantity: 3, // Changed from 2 to 3
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
     };
 
     println!("Updating mouse quantity from 2 to 3...");
@@ -199,11 +189,13 @@ async fn main() -> Result<()> {
         merchant_url: merchant_url.to_owned(),
         consumer_id: consumer_id.to_owned(),
         cart_id: cart_id.to_owned(),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
+        context: ConsumerContext {
+            country_code: country_code.to_owned(),
+            zip: zip.to_owned(),
+            ip_address: ip_address.to_owned(),
+            user_agent: user_agent.to_owned(),
+            platform: platform.to_owned(),
+        },
     };
 
     println!("Fetching current cart state...");
@@ -247,11 +239,6 @@ async fn main() -> Result<()> {
         billing_address: Some(billing_address),
         delivery_option: Some("express".to_owned()),
         promo_code: Some("WELCOME10".to_owned()),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
     };
 
     println!("Creating order with express shipping and promo code WELCOME10...");
@@ -285,11 +272,6 @@ async fn main() -> Result<()> {
         order_id: order_id.to_owned(),
         payment_method,
         merchant_public_key_pem: MERCHANT_PUBLIC_KEY_PEM.to_owned(),
-        country_code: country_code.to_owned(),
-        zip: zip.to_owned(),
-        ip_address: ip_address.to_owned(),
-        user_agent: user_agent.to_owned(),
-        platform: platform.to_owned(),
     };
 
     println!("Processing payment with encrypted card data (APC)...");

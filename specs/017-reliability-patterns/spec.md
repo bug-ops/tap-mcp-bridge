@@ -1,6 +1,6 @@
 # Spec 017 — `reliability` Subsystem: Retry with Backoff and Circuit Breaker
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -36,7 +36,7 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 
 - Rate limiting (token bucket) — implemented in `security::rate_limit`, see
   [[018-security-hardening]]
-- Any specific merchant-call integration of these primitives — this spec
+- Merchant-specific resilience configuration; the only built-in integration is the GET path of the `mcp` executor (FR-7)
   documents the primitives themselves, not where they are or aren't yet wired
   into `mcp` tool functions
 
@@ -55,11 +55,13 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 | ID | Requirement | Priority |
 |----|------------|----------|
 | FR-1 | WHEN `retry_with_backoff` retries a failed operation THE SYSTEM SHALL compute the delay for attempt N as `initial_delay * backoff_multiplier^(N-1)`, capped at `max_delay` | must |
-| FR-2 | WHEN `retry_with_backoff` reaches `max_attempts` without success THE SYSTEM SHALL return the last error, not retry further | must |
-| FR-3 | WHEN a `CircuitBreaker` in `Closed` state observes `failure_threshold` consecutive failures THE SYSTEM SHALL transition to `Open` | must |
+| FR-2 | WHEN `retry_with_backoff` (operations returning `BridgeError`) meets a non-retryable error or reaches `max_attempts` THE SYSTEM SHALL return the last error without another attempt | must |
+| FR-3 | WHEN a `CircuitBreaker` in `Closed` state observes `failure_threshold` consecutive failures THE SYSTEM SHALL transition to `Open`; any success in `Closed` SHALL reset the failure count | must |
 | FR-4 | WHEN a `CircuitBreaker` in `Open` state has been open for at least `reset_timeout` THE SYSTEM SHALL transition to `HalfOpen` on the next call attempt | must |
 | FR-5 | WHEN a `CircuitBreaker` in `HalfOpen` state observes `success_threshold` consecutive successes THE SYSTEM SHALL transition to `Closed`; WHEN it observes any failure in `HalfOpen` THE SYSTEM SHALL transition back to `Open` | must |
-| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL determine whether `retry_with_backoff` should attempt another call for that error kind | should |
+| FR-6 | WHEN `is_retryable` classifies an error THE SYSTEM SHALL treat timeouts, connect failures and 5xx statuses (including `MerchantStatus`) as retryable, and validation, security, configuration, `ResponseTooLarge`, `AcceptedResponseUnreadable` and `CircuitOpen` errors as not retryable. Retryable means transient, not safe to repeat for a state-changing request | must |
+| FR-7 | WHEN the `mcp` executor sends a GET with an ACRO THE SYSTEM SHALL apply the default `RetryPolicy` (3 attempts, each signed with a new nonce) behind a circuit breaker per merchant origin (at most 1024, least recently used dropped), counting only retryable errors as failures; every other request SHALL be sent once | must |
+| FR-8 | WHEN that breaker is open THE SYSTEM SHALL return `BridgeError::CircuitOpen` without sending | must |
 
 ## 4. Non-Functional Requirements
 
@@ -67,7 +69,8 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 |----|----------|-------------|
 | NFR-1 | Concurrency | `CircuitBreaker` state is stored in atomics (`AtomicU8` state, `AtomicU64` counters) so concurrent callers observe consistent state without a full mutex on the hot path |
 | NFR-2 | Testability | `retry.rs` and `circuit_breaker.rs` each carry inline `#[cfg(test)]` coverage plus doc-tests demonstrating state transitions |
-| NFR-3 | Performance | No `criterion` benchmark exists for either primitive — not flagged as a Critical Path in `.claude/rules/continuous-improvement.md`, so this is a lower-priority gap than the `tap`/`jwe` benchmark gaps |
+| NFR-3 | Performance | No `criterion` benchmark exists for either primitive |
+| NFR-4 | Latency | A GET against a merchant that hangs on every attempt takes about 90 s (3 attempts of the 30 s client timeout plus backoff) |
 
 ## 5. Edge Cases and Error Handling
 
@@ -92,7 +95,7 @@ general-purpose and not TAP-specific — they take arbitrary async closures.
 
 ## 7. Open Questions
 
-- `[NEEDS CLARIFICATION: which of the mcp tool functions in specs 014 currently have retry_with_backoff and/or CircuitBreaker wired in, versus relying on caller-side retry? This spec documents the primitives; a follow-up audit could map actual call-site adoption.]`
+Open gaps tracked as issues: dropped connections are neither retried nor counted by the breaker, and `CircuitOpen` can hide the last error (#354); `is_retryable` reports outcome-unknown failures of state-changing requests as retryable (#355).
 
 ## 8. See Also
 

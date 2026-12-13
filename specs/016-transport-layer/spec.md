@@ -1,6 +1,6 @@
 # Spec 016 — `transport` Subsystem: Sealed HTTP Transport Abstraction
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -33,12 +33,12 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 
 ### Out of Scope
 
-- The TAP-signing-specific request executors in `mcp/http.rs` (which build on
+- The TAP-signing-specific request executor in `mcp/http.rs` (which builds on
   top of a plain `reqwest::Client`, not this module's `Transport` trait) —
   see [[014-mcp-tool-surface]]. The two HTTP client configurations
-  (`mcp/http.rs`'s `create_http_client` and this module's
-  `DEFAULT_HTTP_CLIENT`) are separate, parallel client instances with
-  equivalent but independently maintained security settings
+  (`mcp/http.rs`'s shared client and this module's `DEFAULT_HTTP_CLIENT`) are
+  separate instances with equivalent but independently maintained security
+  settings; both read responses through `transport/http/body.rs`
 
 ## 2. Data Model
 
@@ -46,7 +46,7 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 |--------|-------------|-----------------|
 | `Transport` (trait, sealed) | Uniform async HTTP interface | `get/post/put/delete` (RPITIT futures), `protocol_name() -> &'static str`, `supports_streaming() -> bool` (default `false`) |
 | `RequestContext<'a>` | Per-request parameters | `base_url, path, headers: Vec<(&str,&str)>, content_type: Option<&str>, interaction_type: InteractionType` |
-| `TransportResponse` | Uniform response shape | `status: u16, body: Vec<u8>, headers: Vec<(String,String)>` |
+| `TransportResponse` | Uniform shape of a successful response | `status: u16, body: Vec<u8>, headers: Vec<(String,String)>` |
 | `HttpTransport` | The sole current `Transport` implementor | `client: Client, http_version: HttpVersion` |
 | `TransportConfig` | Tagged config enum | `Http(HttpConfig) \| Http2(HttpConfig)` |
 | `HttpConfig` | Tunable client parameters | `pool_max_idle_per_host, timeout_secs, connect_timeout_secs, http_version` |
@@ -62,6 +62,9 @@ future protocols (HTTP/3, gRPC) without changing the trait's public shape.
 | FR-4 | WHEN a path is sanitized (`sanitize_path`) THE SYSTEM SHALL reject `..` and `//` segments and SHALL require the path to start with `/` | must |
 | FR-5 | WHEN a header name or value is validated (`validate_header`) THE SYSTEM SHALL reject any CR, LF, or NUL byte (CRLF/header injection prevention) | must |
 | FR-6 | WHEN the module-local `DEFAULT_HTTP_CLIENT` singleton is used THE SYSTEM SHALL disable automatic redirect following | must |
+| FR-7 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` with a masked excerpt labelled as untrusted ([[014-mcp-tool-surface]] FR-9) | must |
+| FR-8 | WHEN a response body exceeds 4 MiB THE SYSTEM SHALL fail with `BridgeError::ResponseTooLarge` | must |
+| FR-9 | WHEN reading a 2xx response to a non-GET request fails, including on size, THE SYSTEM SHALL return `BridgeError::AcceptedResponseUnreadable` | must |
 
 ## 4. Non-Functional Requirements
 

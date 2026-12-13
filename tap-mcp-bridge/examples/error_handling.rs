@@ -25,7 +25,7 @@ use std::env;
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::{
     error::BridgeError,
-    mcp::{CheckoutParams, checkout_with_tap},
+    mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
     tap::TapSigner,
 };
 
@@ -69,11 +69,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "http://merchant.example.com".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -91,11 +93,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://localhost:8080/checkout".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -113,11 +117,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://merchant.example.com/checkout".to_owned(),
         consumer_id: "user-123".to_owned(),
         intent: "payment".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     };
 
     match checkout_with_tap(&signer, params).await {
@@ -147,11 +153,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         merchant_url: "https://merchant.example.com/api/checkout".to_owned(),
         consumer_id: "user-789".to_owned(),
         intent: "browsing".to_owned(),
-        country_code: "US".to_owned(),
-        zip: "94103".to_owned(),
-        ip_address: "192.168.1.100".to_owned(),
-        user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
-        platform: "Linux".to_owned(),
+        context: ConsumerContext {
+            country_code: "US".to_owned(),
+            zip: "94103".to_owned(),
+            ip_address: "192.168.1.100".to_owned(),
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64)".to_owned(),
+            platform: "Linux".to_owned(),
+        },
     })
     .await;
 
@@ -162,7 +170,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Demonstrates comprehensive error handling with recovery guidance.
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "Example function demonstrating comprehensive error handling patterns"
 )]
@@ -234,7 +242,7 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
 
         Err(BridgeError::ReplayCacheSaturated) => {
             eprintln!("   ✗ Replay-protection cache saturated");
-            eprintln!("   → Fix: Increase TapVerifier capacity (peak_RPS × 540)");
+            eprintln!("   → Fix: Increase TapVerifier capacity (peak_RPS × 600)");
             eprintln!("   → Fix: Apply upstream rate limiting");
             eprintln!("   → Retry: Safe to retry once the cache drains");
         }
@@ -331,6 +339,21 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
         Err(BridgeError::PlanNotFound(msg)) => {
             eprintln!("   ✗ Plan not found: {msg}");
             eprintln!("   → Verify plan ID exists and is active");
+        }
+
+        Err(BridgeError::MerchantStatus { status, excerpt }) => {
+            eprintln!("   ✗ Merchant returned status {status}: {excerpt}");
+            eprintln!("   → Retry: Only server errors are worth retrying");
+        }
+
+        Err(BridgeError::ResponseTooLarge { limit }) => {
+            eprintln!("   ✗ Merchant response exceeds {limit} bytes");
+            eprintln!("   → Fix: Contact merchant support");
+        }
+
+        Err(BridgeError::AcceptedResponseUnreadable) => {
+            eprintln!("   ✗ Merchant accepted the request but its response is unreadable");
+            eprintln!("   → Do not retry: check the order or payment status with the merchant");
         }
     }
 }

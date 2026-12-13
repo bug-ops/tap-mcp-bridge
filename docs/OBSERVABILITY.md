@@ -62,7 +62,7 @@ Machine-parsable JSON for log aggregation and analysis:
 The server respects the `RUST_LOG` environment variable for filtering:
 
 ```bash
-# All logs (default: info)
+# Debug logs (default: info)
 export RUST_LOG=debug
 
 # Per-module filtering
@@ -71,6 +71,8 @@ export RUST_LOG=tap_mcp_server=debug,tap_mcp_bridge=info
 # Only errors
 export RUST_LOG=error
 ```
+
+Log targets of the `rmcp` crate are capped at `warn`: no `RUST_LOG` value enables their `info`, `debug` or `trace` output.
 
 ### Contextual Fields
 
@@ -186,6 +188,7 @@ All TAP requests use a unique nonce (UUID v4) that appears across:
 - HTTP signature nonce
 - ID token nonce
 - ACRO nonce
+- APC nonce
 - Log entries
 
 This enables end-to-end request tracing.
@@ -276,26 +279,13 @@ tail -f /var/log/tap-mcp-server.log | \
 
 ### Monitoring
 
-#### Key Metrics to Monitor
+`tap-mcp-server` does not collect or expose Prometheus metrics, and has no scrape endpoint. Derive the following signals from the JSON logs and the `verify_agent_identity` tool:
 
 1. **Request Rate**: Number of tool invocations per minute
 2. **Error Rate**: Failed requests / total requests
 3. **Response Time**: p50, p95, p99 latency
 4. **Health Status**: Current health check status
 5. **Uptime**: Server uptime in seconds
-
-#### Sample Prometheus Queries
-
-```promql
-# Request rate (requests/sec)
-rate(tap_mcp_requests_total[5m])
-
-# Error rate (percentage)
-rate(tap_mcp_requests_total{status="error"}[5m]) / rate(tap_mcp_requests_total[5m]) * 100
-
-# 95th percentile latency
-histogram_quantile(0.95, rate(tap_mcp_request_duration_seconds_bucket[5m]))
-```
 
 ### Alerting
 
@@ -310,42 +300,6 @@ histogram_quantile(0.95, rate(tap_mcp_request_duration_seconds_bucket[5m]))
 1. **Degraded Health**: Health status = `degraded` for >5 minutes
 2. **High Latency**: p95 latency > 1 second
 3. **JWKS Generation Warning**: `jwks_generation` check warning
-
-### Example Alert Configuration (Prometheus)
-
-```yaml
-groups:
-  - name: tap-mcp-server
-    rules:
-      - alert: TapMcpServerDown
-        expr: up{job="tap-mcp-server"} == 0
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "TAP-MCP server is down"
-          description: "The TAP-MCP server has been down for more than 1 minute"
-
-      - alert: TapMcpHighErrorRate
-        expr: |
-          rate(tap_mcp_requests_total{status="error"}[5m])
-          / rate(tap_mcp_requests_total[5m]) > 0.05
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: "High error rate detected"
-          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes"
-
-      - alert: TapMcpDegradedHealth
-        expr: tap_mcp_health_status{status="degraded"} == 1
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "TAP-MCP server health degraded"
-          description: "Server health has been degraded for more than 5 minutes"
-```
 
 ## Troubleshooting
 
@@ -416,7 +370,7 @@ tap-mcp-server 2>&1 | jq '.span'
 
 ### Debug Logging
 
-For maximum verbosity during troubleshooting:
+For maximum verbosity during troubleshooting (`rmcp` targets stay capped at `warn`):
 
 ```bash
 export LOG_FORMAT=pretty

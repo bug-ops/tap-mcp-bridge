@@ -21,7 +21,7 @@ pub struct Product {
     /// Product price.
     pub price: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Product image URLs.
     pub images: Vec<String>,
     /// Product variants (size, color, etc.).
@@ -87,7 +87,7 @@ pub struct CartState {
     /// Total amount (subtotal + tax + shipping).
     pub total: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
 }
 
 /// Order status.
@@ -163,7 +163,7 @@ pub struct Order {
     /// Total amount.
     pub total: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Shipping address.
     pub shipping_address: Address,
     /// Billing address.
@@ -197,9 +197,66 @@ pub struct PaymentResult {
     /// Payment amount.
     pub amount: Decimal,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Status message (optional).
     pub message: Option<String>,
+}
+
+/// ISO 4217 currency code, validated and normalized to uppercase.
+///
+/// Prevents free-form text from being used where a currency is expected. Only
+/// the format is checked (three ASCII letters), not membership in the ISO table.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::mcp::models::CurrencyCode;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let currency: CurrencyCode = "usd".parse()?;
+/// assert_eq!(currency.as_str(), "USD");
+/// assert!("dollars".parse::<CurrencyCode>().is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CurrencyCode(String);
+
+impl CurrencyCode {
+    /// Returns the uppercase three-letter code.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for CurrencyCode {
+    type Error = crate::error::BridgeError;
+
+    fn try_from(mut value: String) -> Result<Self, Self::Error> {
+        if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(crate::error::BridgeError::InvalidInput(
+                "currency code must be 3 ASCII letters".to_owned(),
+            ));
+        }
+        value.make_ascii_uppercase();
+        Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for CurrencyCode {
+    type Err = crate::error::BridgeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value.to_owned())
+    }
+}
+
+impl From<CurrencyCode> for String {
+    fn from(code: CurrencyCode) -> Self {
+        code.0
+    }
 }
 
 #[cfg(test)]
@@ -213,7 +270,7 @@ mod tests {
             name: "Test Product".to_owned(),
             description: "A test product".to_owned(),
             price: Decimal::new(1999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec!["https://example.com/image.jpg".to_owned()],
             variants: vec![],
             inventory: Some(100),
@@ -230,7 +287,7 @@ mod tests {
             name: "Widget".to_owned(),
             description: "A useful widget".to_owned(),
             price: Decimal::new(2999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![],
             inventory: None,
@@ -259,7 +316,7 @@ mod tests {
             name: "T-Shirt".to_owned(),
             description: "Cotton t-shirt".to_owned(),
             price: Decimal::new(2499, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             images: vec![],
             variants: vec![variant],
             inventory: Some(100),
@@ -324,7 +381,7 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: Some(Decimal::new(500, 2)),
             total: Decimal::new(5900, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert_eq!(cart.cart_id, "cart-456");
@@ -348,11 +405,11 @@ mod tests {
             tax: Decimal::new(400, 2),
             shipping: None,
             total: Decimal::new(5400, 2),
-            currency: "EUR".to_owned(),
+            currency: "EUR".parse().unwrap(),
         };
 
         assert_eq!(cart.items.len(), 1);
-        assert_eq!(cart.currency, "EUR");
+        assert_eq!(cart.currency.as_str(), "EUR");
         assert!(cart.shipping.is_none());
     }
 
@@ -365,7 +422,7 @@ mod tests {
             tax: Decimal::ZERO,
             shipping: None,
             total: Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert!(cart.items.is_empty());
@@ -506,7 +563,7 @@ mod tests {
             tax: Decimal::new(850, 2),
             shipping: Decimal::new(500, 2),
             total: Decimal::new(11350, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             shipping_address: address.clone(),
             billing_address: address,
             created_at: Utc::now(),
@@ -545,7 +602,7 @@ mod tests {
             status: PaymentStatus::Approved,
             order_id: "order-456".to_owned(),
             amount: Decimal::new(9999, 2),
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
             message: Some("Payment successful".to_owned()),
         };
 
@@ -561,7 +618,7 @@ mod tests {
             status: PaymentStatus::Declined,
             order_id: "order-789".to_owned(),
             amount: Decimal::new(5000, 2),
-            currency: "EUR".to_owned(),
+            currency: "EUR".parse().unwrap(),
             message: Some("Insufficient funds".to_owned()),
         };
 
@@ -576,7 +633,7 @@ mod tests {
             status: PaymentStatus::Pending,
             order_id: "order-test".to_owned(),
             amount: Decimal::new(12345, 2),
-            currency: "GBP".to_owned(),
+            currency: "GBP".parse().unwrap(),
             message: None,
         };
 
@@ -596,7 +653,7 @@ mod tests {
             tax: Decimal::ZERO,
             shipping: Some(Decimal::ZERO),
             total: Decimal::ZERO,
-            currency: "USD".to_owned(),
+            currency: "USD".parse().unwrap(),
         };
 
         assert_eq!(cart.total, Decimal::ZERO);
@@ -644,10 +701,22 @@ mod tests {
                 tax: Decimal::ZERO,
                 shipping: None,
                 total: Decimal::new(1000, 2),
-                currency: currency.to_owned(),
+                currency: currency.parse().unwrap(),
             };
 
-            assert_eq!(cart.currency, currency);
+            assert_eq!(cart.currency.as_str(), currency);
         }
+    }
+
+    #[test]
+    fn test_currency_code_serde_normalizes_to_uppercase() {
+        let code: CurrencyCode = serde_json::from_str("\"eUr\"").unwrap();
+        assert_eq!(serde_json::to_string(&code).unwrap(), "\"EUR\"");
+    }
+
+    #[test]
+    fn test_currency_code_invalid_input_is_not_echoed() {
+        let error = serde_json::from_str::<CurrencyCode>("\"zzyzx\"").unwrap_err();
+        assert!(!error.to_string().contains("zzyzx"), "{error}");
     }
 }

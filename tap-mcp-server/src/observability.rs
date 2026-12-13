@@ -11,8 +11,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use tracing::Level;
 use tracing_subscriber::{
     EnvFilter,
+    filter::filter_fn,
     fmt::{self, format::FmtSpan},
     layer::SubscriberExt,
     util::SubscriberInitExt,
@@ -52,7 +54,8 @@ impl LogFormat {
 /// # Environment Variables
 ///
 /// - `LOG_FORMAT`: `json` or `pretty` (default: `pretty`)
-/// - `RUST_LOG`: Log level filter (default: `info`)
+/// - `RUST_LOG`: Log level filter (default: `info`). The `rmcp` crate is capped at `warn` whatever
+///   the value, because its more verbose output contains tool arguments.
 ///
 /// # Examples
 ///
@@ -71,7 +74,13 @@ impl LogFormat {
 pub fn init_observability(format: LogFormat) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
-    let subscriber = tracing_subscriber::registry().with(filter);
+    // A filter of its own, so that no `RUST_LOG` directive can lift it: at `info` and below, rmcp
+    // logs whole messages, payment data in tool arguments included.
+    let rmcp_cap = filter_fn(|metadata| {
+        *metadata.level() <= Level::WARN || !metadata.target().starts_with("rmcp")
+    });
+
+    let subscriber = tracing_subscriber::registry().with(filter).with(rmcp_cap);
 
     match format {
         LogFormat::Pretty => {

@@ -2,6 +2,8 @@
 //!
 //! Tests end-to-end merchant configuration and API integration.
 
+use std::assert_matches;
+
 use tap_mcp_bridge::merchant::{
     ConfigurableEndpointResolver, ConfigurableFieldMapper, DefaultMerchant, EndpointConfig,
     EndpointResolver, FieldMapper, FieldMappingConfig, MerchantApi, PaginationStyle,
@@ -43,7 +45,7 @@ fn test_full_merchant_configuration_flow() {
     assert_eq!(merchant.config().name, "Integration Test Merchant");
     assert_eq!(merchant.config().base_url, "https://api.testmerchant.com");
     assert_eq!(merchant.config().api_prefix, "/api/v2");
-    assert!(matches!(merchant.config().pagination, PaginationStyle::OffsetBased));
+    assert_matches!(merchant.config().pagination, PaginationStyle::OffsetBased);
 
     // Verify endpoint resolution
     let resolver = merchant.endpoint_resolver();
@@ -80,7 +82,7 @@ fn test_merchant_with_minimal_configuration() {
     // Verify defaults are applied
     assert_eq!(merchant.config().api_prefix, "");
     assert!(merchant.config().auth.is_none());
-    assert!(matches!(merchant.config().pagination, PaginationStyle::PageBased));
+    assert_matches!(merchant.config().pagination, PaginationStyle::PageBased);
 
     // Verify default endpoints
     let resolver = merchant.endpoint_resolver();
@@ -207,7 +209,7 @@ fn test_merchant_identity_conversions() {
         name: "Test Product".to_owned(),
         description: "Description".to_owned(),
         price: Decimal::new(9999, 2),
-        currency: "USD".to_owned(),
+        currency: "USD".parse().unwrap(),
         images: vec![],
         variants: vec![],
         inventory: Some(50),
@@ -225,7 +227,7 @@ fn test_merchant_identity_conversions() {
         tax: Decimal::new(400, 2),
         shipping: None,
         total: Decimal::new(5400, 2),
-        currency: "USD".to_owned(),
+        currency: "USD".parse().unwrap(),
     };
     let converted = merchant.to_standard_cart(cart.clone()).expect("conversion should succeed");
     assert_eq!(converted.cart_id, "cart-456");
@@ -248,7 +250,7 @@ fn test_merchant_identity_conversions() {
         tax: Decimal::new(850, 2),
         shipping: Decimal::new(500, 2),
         total: Decimal::new(11350, 2),
-        currency: "USD".to_owned(),
+        currency: "USD".parse().unwrap(),
         shipping_address: address.clone(),
         billing_address: address,
         created_at: Utc::now(),
@@ -262,7 +264,7 @@ fn test_merchant_identity_conversions() {
         status: PaymentStatus::Approved,
         order_id: "order-789".to_owned(),
         amount: Decimal::new(11350, 2),
-        currency: "USD".to_owned(),
+        currency: "USD".parse().unwrap(),
         message: Some("Payment successful".to_owned()),
     };
     let converted = merchant
@@ -292,7 +294,7 @@ fn test_merchant_config_roundtrip() {
     assert_eq!(config.name, "Roundtrip Test");
     assert_eq!(config.base_url, "https://test.com");
     assert_eq!(config.api_prefix, "/v1");
-    assert!(matches!(config.pagination, PaginationStyle::CursorBased));
+    assert_matches!(config.pagination, PaginationStyle::CursorBased);
     assert_eq!(config.endpoints.products.as_ref().unwrap(), "/items");
     assert_eq!(&config.field_mappings.request["test_field"], "mapped_field");
 }

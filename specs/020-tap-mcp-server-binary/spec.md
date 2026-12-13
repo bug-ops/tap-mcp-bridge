@@ -1,6 +1,6 @@
 # Spec 020 — `tap-mcp-server` Binary: MCP Stdio Server Exposing TAP Tools
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -42,7 +42,8 @@ against, with graceful shutdown on Ctrl-C.
 |--------|-------------|-----------------|
 | `Config` | Validated startup configuration | loaded via `Config::from_env()` |
 | `TapMcpServer` | The MCP service implementor | `Arc<TapSigner>`, `ToolRouter`, start time, `agent_id`; manual `Debug` redacts the signer field as `"[TapSigner]"` |
-| Per-tool request wrapper structs | e.g. `CheckoutRequest`, `BrowseRequest` | derive `Deserialize + JsonSchema`; map 1:1 into the corresponding `mcp::*Params` type |
+| Per-tool request wrapper structs | e.g. `CheckoutRequest`, `BrowseRequest` | derive `Deserialize + JsonSchema`; map into the corresponding `mcp::*Params` type |
+| `ConsumerContextArgs` | Consumer context flattened into the tools that send an ACRO | `add_to_cart`, `update_cart_item`, `create_order` and `process_payment` do not take it |
 | `EmptyRequest` | Zero-field request marker for parameterless tools | Declared as `struct EmptyRequest {}` (brace form), not a unit struct |
 
 ## 3. Functional Requirements
@@ -57,6 +58,9 @@ against, with graceful shutdown on Ctrl-C.
 | FR-6 | WHEN the server reports its identity (MCP `initialize` response) THE SYSTEM SHALL override `ServerInfo` via `Implementation::new(CARGO_PKG_NAME, CARGO_PKG_VERSION)` so clients see `tap-mcp-server`'s own name/version, not the underlying `rmcp` framework's build identity | must |
 | FR-7 | WHEN the process receives `Ctrl-C` (or the MCP service's `waiting()` future completes) THE SYSTEM SHALL shut down gracefully via `tokio::select!` between the two futures | must |
 | FR-8 | WHEN `verify_agent_identity` is invoked THE SYSTEM SHALL report signing-key-loaded status, a JWKS-generation check, process uptime, and version — as a `HealthReport` (see [[019-observability]]) | must |
+| FR-9 | WHEN `process_payment` is invoked THE SYSTEM SHALL call `process_payment_rate_limited` | must |
+| FR-10 | WHEN `tools/call` carries `"arguments": null` THE SYSTEM SHALL handle it as a call without arguments; `rmcp` is held at `~3.12` for this | must |
+| FR-11 | THE SYSTEM SHALL NOT log tool arguments at any `RUST_LOG` level ([[019-observability]] FR-6) | must |
 
 ## 4. Non-Functional Requirements
 
@@ -66,6 +70,7 @@ against, with graceful shutdown on Ctrl-C.
 | NFR-2 | Configuration | All configuration is environment-variable-based: `TAP_AGENT_ID`, `TAP_AGENT_DIRECTORY`, `TAP_SIGNING_KEY` (required), `RUST_LOG` (optional, default `info`), `LOG_FORMAT` (optional, default `pretty`) |
 | NFR-3 | Testability | Inline `#[cfg(test)]` module in `main.rs` covers config validation (including the loopback/userinfo/port-0/traversal/all-equal-byte-key regressions), signer creation, `get_info` identity, tool-list completeness (regression #121), and empty-request schema shape (regression #120) |
 | NFR-4 | Secrets | `TAP_SIGNING_KEY` is read directly from the process environment by this binary at runtime — this is the one place in the project where a `TAP_*` secret is expected to come from an env var rather than the Zeph vault, since the binary itself has no vault integration; the vault is a development-workflow concern for this repo's own contributors, not a deployment requirement for consumers of the binary |
+| NFR-5 | Build | The workspace requires Rust 1.96 or newer |
 
 ## 5. Edge Cases and Error Handling
 
@@ -94,6 +99,8 @@ against, with graceful shutdown on Ctrl-C.
 ## 7. Open Questions
 
 - `[NEEDS CLARIFICATION: is a network transport (HTTP/SSE per newer MCP spec revisions) planned, given rmcp 3.x's feature set now supports it, or is stdio-only a deliberate, permanent scope boundary for this binary?]`
+
+Open gaps tracked as issues: the server loads no merchant config, so it cannot authenticate to merchants (#350); only `process_payment` is rate limited (#353); the `rmcp` upgrade is undecided (#357); payment request types derive `Debug` over card data (#358).
 
 ## 8. See Also
 

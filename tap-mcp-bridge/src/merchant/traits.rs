@@ -46,6 +46,20 @@ pub trait MerchantApi: Send + Sync {
     /// Returns the field mapper for this merchant.
     fn field_mapper(&self) -> &dyn FieldMapper;
 
+    /// Returns the credentials the bridge must attach to requests for this merchant.
+    ///
+    /// Only product requests (`get_products_with` and `get_product_with`) attach them; cart,
+    /// order, payment and subscription requests carry TAP signatures alone.
+    ///
+    /// `None` means the merchant needs no authentication beyond TAP signatures. The credentials
+    /// are only sent to a request URL with the origin of the merchant's configured `base_url`.
+    /// [`MerchantAuth`](crate::merchant::MerchantAuth) has no public constructor, so an
+    /// implementation outside this crate can only return `None` or forward the value of a
+    /// merchant built by this crate, such as [`DefaultMerchant`](crate::DefaultMerchant).
+    fn auth_config(&self) -> Option<crate::merchant::MerchantAuth<'_>> {
+        None
+    }
+
     /// Returns the request transformer (if any custom transformation needed).
     fn request_transformer(&self) -> Option<&dyn RequestTransformer> {
         None

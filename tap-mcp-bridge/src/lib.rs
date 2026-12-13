@@ -46,7 +46,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
-//!     mcp::{CheckoutParams, checkout_with_tap},
+//!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
 //!
@@ -60,11 +60,13 @@
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
 //!     consumer_id: "user-456".to_string(),
 //!     intent: "payment".to_string(),
-//!     country_code: "US".to_string(),
-//!     zip: "94025".to_string(),
-//!     ip_address: "192.168.1.100".to_string(),
-//!     user_agent: "Mozilla/5.0".to_string(),
-//!     platform: "macOS".to_string(),
+//!     context: ConsumerContext {
+//!         country_code: "US".to_string(),
+//!         zip: "94025".to_string(),
+//!         ip_address: "192.168.1.100".to_string(),
+//!         user_agent: "Mozilla/5.0".to_string(),
+//!         platform: "macOS".to_string(),
+//!     },
 //! };
 //!
 //! // Execute TAP-authenticated checkout
@@ -81,7 +83,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
-//!     mcp::{BrowseParams, browse_merchant},
+//!     mcp::{BrowseParams, browse_merchant, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
 //!
@@ -92,11 +94,13 @@
 //! let params = BrowseParams {
 //!     merchant_url: "https://merchant.example.com".to_string(),
 //!     consumer_id: "user-456".to_string(),
-//!     country_code: "US".to_string(),
-//!     zip: "94025".to_string(),
-//!     ip_address: "192.168.1.100".to_string(),
-//!     user_agent: "Mozilla/5.0".to_string(),
-//!     platform: "macOS".to_string(),
+//!     context: ConsumerContext {
+//!         country_code: "US".to_string(),
+//!         zip: "94025".to_string(),
+//!         ip_address: "192.168.1.100".to_string(),
+//!         user_agent: "Mozilla/5.0".to_string(),
+//!         platform: "macOS".to_string(),
+//!     },
 //! };
 //!
 //! let result = browse_merchant(&signer, params).await?;
@@ -160,7 +164,7 @@
 //! - [`mcp`]: MCP tools for AI agent integration (checkout, browse)
 //! - [`transport`]: Transport protocol abstraction (HTTP/1.1, HTTP/2, future: HTTP/3, gRPC)
 //! - [`error`]: Error types with recovery guidance
-//! - [`reliability`]: Production reliability patterns (retry, circuit breaker)
+//! - [`reliability`]: Retry and circuit breaker, applied to the bridge's own merchant reads
 //! - [`security`]: Security hardening (rate limiting, audit logging)
 //!
 //! # Security Considerations
@@ -181,7 +185,8 @@
 //! ## Network Security
 //!
 //! - **HTTPS only**: All TAP requests require TLS encryption
-//! - **30-second timeout**: Prevents hanging connections
+//! - **30-second timeout**: Prevents hanging connections, per attempt of a retried read
+//! - **Bounded responses**: Merchant bodies over 4 MiB are rejected
 //! - **Signature expiration**: Requests expire after 8 minutes (TAP requirement)
 //! - **Replay attack prevention**: Unique nonce (UUID v4) per request
 //! - **Nonce tracking**: Merchants must reject duplicate nonces within 8-minute window
@@ -215,9 +220,10 @@
 //! - ✅ Agentic Payment Container (APC)
 //!
 //! **Production Features**:
-//! - ✅ Prometheus-format metrics (`observability` module in tap-mcp-server)
-//! - ✅ Retry with exponential backoff (`reliability::retry`)
-//! - ✅ Circuit breaker pattern (`reliability::circuit_breaker`)
+//! - ✅ Retry with exponential backoff for `GET` requests (`reliability`); requests that may change
+//!   merchant state are sent once
+//! - ✅ Circuit breaker per merchant origin for those `GET` requests (`reliability`)
+//! - Metrics: `tap-mcp-server` does not collect or expose Prometheus metrics yet
 //! - ✅ Token bucket rate limiting (`security::rate_limit`)
 //! - ✅ Structured audit logging (`security::audit`)
 //!
@@ -246,7 +252,7 @@
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
 //!     BridgeError,
-//!     mcp::{CheckoutParams, checkout_with_tap},
+//!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
 //!
@@ -258,11 +264,13 @@
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
 //!     consumer_id: "user-123".to_string(),
 //!     intent: "payment".to_string(),
-//!     country_code: "US".to_string(),
-//!     zip: "94025".to_string(),
-//!     ip_address: "192.168.1.100".to_string(),
-//!     user_agent: "Mozilla/5.0".to_string(),
-//!     platform: "macOS".to_string(),
+//!     context: ConsumerContext {
+//!         country_code: "US".to_string(),
+//!         zip: "94025".to_string(),
+//!         ip_address: "192.168.1.100".to_string(),
+//!         user_agent: "Mozilla/5.0".to_string(),
+//!         platform: "macOS".to_string(),
+//!     },
 //! };
 //!
 //! match checkout_with_tap(&signer, params).await {
@@ -273,7 +281,7 @@
 //!     }
 //!     Err(BridgeError::HttpError(e)) => {
 //!         eprintln!("Network error: {}", e);
-//!         // Retry with exponential backoff using reliability::retry_with_backoff
+//!         // Reads were already retried; check whether a write reached the merchant
 //!     }
 //!     Err(BridgeError::RateLimitExceeded) => {
 //!         eprintln!("Rate limit exceeded");

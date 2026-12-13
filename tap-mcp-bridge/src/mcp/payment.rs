@@ -3,24 +3,24 @@
 //! This module provides secure payment processing with APC (Agentic Payment Container)
 //! encryption and TAP authentication.
 
-use std::{num::NonZeroUsize, sync::LazyLock};
+use std::{mem, num::NonZeroUsize, sync::LazyLock};
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
+use zeroize::Zeroizing;
 
 use crate::{
     error::{BridgeError, Result},
     mcp::{
         http::{
-            HttpMethod, build_url_with_query, create_http_client,
-            execute_tap_request_with_custom_nonce,
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted,
         },
         models::PaymentResult,
     },
     security::{KeyedRateLimiter, RateLimitConfig},
     tap::{
         InteractionType, TapSigner,
-        acro::ContextualData,
         apc::{BankAccountData, CardData, DigitalWalletData, PaymentMethod, RsaPublicKey},
     },
 };
@@ -38,18 +38,6 @@ pub struct ProcessPaymentParams {
     pub payment_method: PaymentMethodParams,
     /// Merchant RSA public key (PEM format) for APC encryption.
     pub merchant_public_key_pem: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
 }
 
 /// Payment method parameters.
@@ -93,33 +81,47 @@ pub enum PaymentMethodParams {
     },
 }
 
-impl From<PaymentMethodParams> for PaymentMethod {
-    fn from(params: PaymentMethodParams) -> Self {
-        match params {
+impl TryFrom<PaymentMethodParams> for PaymentMethod {
+    type Error = BridgeError;
+
+    fn try_from(params: PaymentMethodParams) -> Result<Self> {
+        Ok(match params {
             PaymentMethodParams::Card {
                 card_number,
                 expiry_month,
                 expiry_year,
                 cvv,
                 cardholder_name,
-            } => Self::Card(CardData {
-                number: card_number,
-                exp_month: expiry_month,
-                exp_year: expiry_year,
-                cvv,
-                cardholder_name,
-            }),
+            } => {
+                // Wiped if the expiry is rejected, before `CardData` can take ownership
+                let mut number = Zeroizing::new(card_number);
+                let mut cvv = Zeroizing::new(cvv);
+                let exp_month = expiry_month.try_into()?;
+                let exp_year = expiry_year.try_into()?;
+                Self::Card(CardData {
+                    number: mem::take(&mut *number),
+                    exp_month,
+                    exp_year,
+                    cvv: mem::take(&mut *cvv),
+                    cardholder_name,
+                })
+            }
             PaymentMethodParams::BankAccount {
                 account_number,
                 routing_number,
                 account_type,
                 account_holder_name,
-            } => Self::BankAccount(BankAccountData {
-                account_number,
-                routing_number,
-                account_type,
-                account_holder_name,
-            }),
+            } => {
+                let mut account_number = Zeroizing::new(account_number);
+                let mut routing_number = Zeroizing::new(routing_number);
+                let account_type = account_type.try_into()?;
+                Self::BankAccount(BankAccountData {
+                    account_number: mem::take(&mut *account_number),
+                    routing_number: mem::take(&mut *routing_number),
+                    account_type,
+                    account_holder_name,
+                })
+            }
             PaymentMethodParams::DigitalWallet {
                 wallet_type,
                 wallet_token,
@@ -129,7 +131,7 @@ impl From<PaymentMethodParams> for PaymentMethod {
                 wallet_token,
                 account_holder_name,
             }),
-        }
+        })
     }
 }
 
@@ -145,7 +147,7 @@ struct ProcessPaymentRequest {
 ///
 /// This function:
 /// 1. Encrypts payment credentials in APC using merchant's public key
-/// 2. Generates TAP signature with ACRO
+/// 2. Signs the request with the APC nonce; no ACRO is sent with a payment
 /// 3. Sends encrypted payment to merchant
 /// 4. Returns payment result
 ///
@@ -202,11 +204,6 @@ struct ProcessPaymentRequest {
 ///     order_id: "order-789".into(),
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
 /// };
 ///
 /// let result = process_payment(&signer, params).await?;
@@ -221,21 +218,11 @@ pub async fn process_payment(
 ) -> Result<PaymentResult> {
     info!("processing payment");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     // Load merchant's RSA public key
     let merchant_public_key = RsaPublicKey::from_pem(params.merchant_public_key_pem.as_bytes())?;
 
     // Convert params to PaymentMethod
-    let payment_method: PaymentMethod = params.payment_method.into();
+    let payment_method = PaymentMethod::try_from(params.payment_method)?;
 
     // Generate nonce (will be shared between HTTP signature and APC)
     let nonce = uuid::Uuid::new_v4().to_string();
@@ -252,23 +239,18 @@ pub async fn process_payment(
 
     let path = build_url_with_query("/checkout", &[("consumer_id", &params.consumer_id)])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_custom_nonce(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        &request_body,
-        &nonce,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::prepared(nonce, &request_body)?,
+        auth: None,
+    })
     .await?;
 
-    let payment_result: PaymentResult = serde_json::from_slice(&response)
-        .map_err(|e| BridgeError::MerchantError(format!("failed to parse payment result: {e}")))?;
+    let payment_result: PaymentResult = parse_accepted(&response)?;
 
     Ok(payment_result)
 }
@@ -339,11 +321,6 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 ///     order_id: "order-789".into(),
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
-///     country_code: "US".into(),
-///     zip: "94025".into(),
-///     ip_address: "192.168.1.100".into(),
-///     user_agent: "Mozilla/5.0".into(),
-///     platform: "macOS".into(),
 /// };
 ///
 /// // Rate-limited payment processing
@@ -357,6 +334,8 @@ pub async fn process_payment_rate_limited(
     signer: &TapSigner,
     params: ProcessPaymentParams,
 ) -> Result<PaymentResult> {
+    // Before the limiter, which keeps one entry per distinct id.
+    crate::mcp::tools::validate_consumer_id(&params.consumer_id)?;
     PAYMENT_RATE_LIMITER.acquire(&params.consumer_id).await?;
 
     info!("rate limit passed, processing payment");
@@ -370,6 +349,8 @@ pub async fn process_payment_rate_limited(
     reason = "tests use unreachable! for exhaustive pattern matching"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -382,8 +363,8 @@ mod tests {
             cardholder_name: "John Doe".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
-        assert!(matches!(payment_method, PaymentMethod::Card(_)));
+        let payment_method: PaymentMethod = params.try_into().unwrap();
+        assert_matches!(payment_method, PaymentMethod::Card(_));
     }
 
     #[test]
@@ -404,13 +385,13 @@ mod tests {
                 cardholder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::Card(data) = payment_method else {
                 unreachable!("expected Card variant");
             };
             assert_eq!(data.number, number);
-            assert_eq!(data.exp_month, month);
-            assert_eq!(data.exp_year, year);
+            assert_eq!(data.exp_month.as_str(), month);
+            assert_eq!(data.exp_year.as_str(), year);
             assert_eq!(data.cvv, cvv);
         }
     }
@@ -424,8 +405,8 @@ mod tests {
             account_holder_name: "Jane Doe".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
-        assert!(matches!(payment_method, PaymentMethod::BankAccount(_)));
+        let payment_method: PaymentMethod = params.try_into().unwrap();
+        assert_matches!(payment_method, PaymentMethod::BankAccount(_));
     }
 
     #[test]
@@ -440,11 +421,11 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::BankAccount(data) = payment_method else {
                 unreachable!("expected BankAccount variant");
             };
-            assert_eq!(data.account_type, account_type);
+            assert_eq!(data.account_type.as_str(), account_type);
         }
     }
 
@@ -456,8 +437,8 @@ mod tests {
             account_holder_name: "John Smith".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
-        assert!(matches!(payment_method, PaymentMethod::DigitalWallet(_)));
+        let payment_method: PaymentMethod = params.try_into().unwrap();
+        assert_matches!(payment_method, PaymentMethod::DigitalWallet(_));
     }
 
     #[test]
@@ -471,7 +452,7 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::DigitalWallet(data) = payment_method else {
                 unreachable!("expected DigitalWallet variant");
             };
@@ -493,11 +474,6 @@ mod tests {
                 cardholder_name: "John Doe".to_owned(),
             },
             merchant_public_key_pem: "test-key".to_owned(),
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
         };
 
         assert_eq!(params.order_id, "order-456");
@@ -535,7 +511,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::Card { .. }));
+        assert_matches!(params, PaymentMethodParams::Card { .. });
     }
 
     #[test]
@@ -549,7 +525,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::BankAccount { .. }));
+        assert_matches!(params, PaymentMethodParams::BankAccount { .. });
     }
 
     #[test]
@@ -562,7 +538,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::DigitalWallet { .. }));
+        assert_matches!(params, PaymentMethodParams::DigitalWallet { .. });
     }
 
     #[test]
@@ -575,13 +551,13 @@ mod tests {
             cardholder_name: "Jane Smith".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::Card(data) = payment_method else {
             unreachable!("expected Card variant");
         };
         assert_eq!(data.number, "5555555555554444");
-        assert_eq!(data.exp_month, "06");
-        assert_eq!(data.exp_year, "2026");
+        assert_eq!(data.exp_month.as_str(), "06");
+        assert_eq!(data.exp_year.as_str(), "2026");
         assert_eq!(data.cvv, "789");
         assert_eq!(data.cardholder_name, "Jane Smith");
     }
@@ -595,13 +571,13 @@ mod tests {
             account_holder_name: "Bob Johnson".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::BankAccount(data) = payment_method else {
             unreachable!("expected BankAccount variant");
         };
         assert_eq!(data.account_number, "9876543210");
         assert_eq!(data.routing_number, "111000025");
-        assert_eq!(data.account_type, "savings");
+        assert_eq!(data.account_type.as_str(), "savings");
         assert_eq!(data.account_holder_name, "Bob Johnson");
     }
 
@@ -613,7 +589,7 @@ mod tests {
             account_holder_name: "Alice Brown".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::DigitalWallet(data) = payment_method else {
             unreachable!("expected DigitalWallet variant");
         };
@@ -635,14 +611,9 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             },
             merchant_public_key_pem: "test-key-pem".to_owned(),
-            country_code: "CA".to_owned(),
-            zip: "M5H2N2".to_owned(),
-            ip_address: "10.0.0.1".to_owned(),
-            user_agent: "Chrome/120.0".to_owned(),
-            platform: "Windows".to_owned(),
         };
 
-        assert!(matches!(params.payment_method, PaymentMethodParams::BankAccount { .. }));
+        assert_matches!(params.payment_method, PaymentMethodParams::BankAccount { .. });
     }
 
     #[test]
@@ -657,14 +628,9 @@ mod tests {
                 account_holder_name: "Test User".to_owned(),
             },
             merchant_public_key_pem: "pem-key".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.0.100".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
         };
 
-        assert!(matches!(params.payment_method, PaymentMethodParams::DigitalWallet { .. }));
+        assert_matches!(params.payment_method, PaymentMethodParams::DigitalWallet { .. });
     }
 
     #[test]
@@ -677,7 +643,7 @@ mod tests {
             cardholder_name: "Test User".to_owned(),
         };
 
-        let payment_method: PaymentMethod = params.into();
+        let payment_method: PaymentMethod = params.try_into().unwrap();
         let PaymentMethod::Card(data) = payment_method else {
             unreachable!("expected Card variant");
         };
@@ -697,11 +663,39 @@ mod tests {
                 cardholder_name: "Test User".to_owned(),
             };
 
-            let payment_method: PaymentMethod = params.into();
+            let payment_method: PaymentMethod = params.try_into().unwrap();
             let PaymentMethod::Card(data) = payment_method else {
                 unreachable!("expected Card variant");
             };
-            assert_eq!(data.exp_year, year);
+            assert_eq!(data.exp_year.as_str(), year);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_invalid_consumer_id_never_reaches_the_rate_limiter() {
+        let signer = TapSigner::new(
+            ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
+            "agent-1",
+            "https://agent.example.com",
+        );
+        let params = || ProcessPaymentParams {
+            merchant_url: "https://merchant.example.com".to_owned(),
+            consumer_id: "x".repeat(65),
+            order_id: "order-1".to_owned(),
+            payment_method: PaymentMethodParams::DigitalWallet {
+                wallet_type: "apple_pay".to_owned(),
+                wallet_token: "token".to_owned(),
+                account_holder_name: "J".to_owned(),
+            },
+            merchant_public_key_pem: String::new(),
+        };
+
+        // One more than the burst: a limited id would end in `RateLimitExceeded`.
+        for _ in 0..4 {
+            assert_matches!(
+                process_payment_rate_limited(&signer, params()).await,
+                Err(BridgeError::InvalidConsumerId(_))
+            );
         }
     }
 
@@ -723,10 +717,10 @@ mod tests {
         for _ in 0..3 {
             assert!(PAYMENT_RATE_LIMITER.acquire(&alice).await.is_ok());
         }
-        assert!(matches!(
+        assert_matches!(
             PAYMENT_RATE_LIMITER.acquire(&alice).await,
             Err(BridgeError::RateLimitExceeded)
-        ));
+        );
 
         // Bob must not be throttled by alice's exhaustion.
         assert!(

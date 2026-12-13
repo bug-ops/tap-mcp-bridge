@@ -1,0 +1,4 @@
+# cargo-mutants scope (#249): the signing, verification, replay-cache and encryption critical paths.
+examine_globs = ["tap-mcp-bridge/src/tap/{signer,verifier,jwe,jwk,jwt,acro,apc,mod}.rs"]
+all_features = true
+test_tool = "nextest"

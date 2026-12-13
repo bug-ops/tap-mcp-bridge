@@ -59,9 +59,10 @@ use tap_mcp_bridge::{
             add_to_cart, get_cart, remove_from_cart, update_cart_item,
         },
         checkout_with_tap,
+        context::ConsumerContext,
         models::Address,
         orders::{CreateOrderParams, GetOrderParams, create_order, get_order},
-        payment::{PaymentMethodParams, ProcessPaymentParams, process_payment},
+        payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
         products::{GetProductParams, GetProductsParams, get_product, get_products},
     },
     tap::TapSigner,
@@ -280,6 +281,34 @@ fn create_signer(config: &Config) -> Result<TapSigner> {
     Ok(TapSigner::new(signing_key, &config.agent_id, &config.agent_directory))
 }
 
+/// Consumer context accepted by the tools that send an ACRO (mirrors
+/// `tap_mcp_bridge::mcp::context::ConsumerContext`).
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ConsumerContextArgs {
+    /// ISO 3166-1 alpha-2 country code
+    country_code: String,
+    /// Postal code
+    zip: String,
+    /// IP address
+    ip_address: String,
+    /// User agent
+    user_agent: String,
+    /// Platform
+    platform: String,
+}
+
+impl From<ConsumerContextArgs> for ConsumerContext {
+    fn from(c: ConsumerContextArgs) -> Self {
+        Self {
+            country_code: c.country_code,
+            zip: c.zip,
+            ip_address: c.ip_address,
+            user_agent: c.user_agent,
+            platform: c.platform,
+        }
+    }
+}
+
 /// Checkout request parameters wrapper for MCP deserialization
 #[derive(Debug, Deserialize, JsonSchema)]
 struct CheckoutRequest {
@@ -289,16 +318,8 @@ struct CheckoutRequest {
     consumer_id: String,
     /// Purchase intent
     intent: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Browse request parameters wrapper for MCP deserialization
@@ -308,16 +329,8 @@ struct BrowseRequest {
     merchant_url: String,
     /// Consumer identifier
     consumer_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Get-products request parameters wrapper for MCP deserialization
@@ -327,16 +340,8 @@ struct GetProductsRequest {
     merchant_url: String,
     /// Consumer identifier
     consumer_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
     /// Product category filter
     category: Option<String>,
     /// Search query
@@ -356,16 +361,8 @@ struct GetProductRequest {
     consumer_id: String,
     /// Product ID
     product_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Add-to-cart request parameters wrapper for MCP deserialization
@@ -383,16 +380,6 @@ struct AddToCartRequest {
     variant_id: Option<String>,
     /// Quantity to add
     quantity: u32,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
 }
 
 /// Get-cart request parameters wrapper for MCP deserialization
@@ -404,16 +391,8 @@ struct GetCartRequest {
     consumer_id: String,
     /// Cart ID
     cart_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Update-cart-item request parameters wrapper for MCP deserialization
@@ -429,16 +408,6 @@ struct UpdateCartItemRequest {
     item_id: String,
     /// New quantity
     quantity: u32,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
 }
 
 /// Remove-from-cart request parameters wrapper for MCP deserialization
@@ -452,16 +421,8 @@ struct RemoveFromCartRequest {
     cart_id: String,
     /// Cart item ID to remove
     item_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Address fields exposed to MCP clients (mirrors `tap_mcp_bridge::mcp::models::Address`).
@@ -514,16 +475,6 @@ struct CreateOrderRequest {
     delivery_option: Option<String>,
     /// Promotional code
     promo_code: Option<String>,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
 }
 
 /// Get-order request parameters wrapper for MCP deserialization
@@ -535,16 +486,8 @@ struct GetOrderRequest {
     consumer_id: String,
     /// Order ID
     order_id: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
+    #[serde(flatten)]
+    context: ConsumerContextArgs,
 }
 
 /// Payment method request (mirrors `tap_mcp_bridge::mcp::payment::PaymentMethodParams`).
@@ -629,16 +572,6 @@ struct ProcessPaymentRequest {
     payment_method: PaymentMethodRequest,
     /// Merchant RSA public key in PEM format (for APC encryption)
     merchant_public_key_pem: String,
-    /// ISO 3166-1 alpha-2 country code
-    country_code: String,
-    /// Postal code
-    zip: String,
-    /// IP address
-    ip_address: String,
-    /// User agent
-    user_agent: String,
-    /// Platform
-    platform: String,
 }
 
 // `Parameters<()>` would make rmcp publish the input schema as `{"type":"null"}`,
@@ -709,11 +642,7 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             intent: params.0.intent,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         // Execute checkout
@@ -746,11 +675,7 @@ impl TapMcpServer {
         let browse_params = BrowseParams {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         // Execute browse
@@ -780,11 +705,7 @@ impl TapMcpServer {
         let lib_params = GetProductsParams {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
             category: params.0.category,
             search: params.0.search,
             page: params.0.page,
@@ -815,11 +736,7 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             product_id: params.0.product_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         let product = get_product(&self.signer, lib_params).await.map_err(|e| {
@@ -849,11 +766,6 @@ impl TapMcpServer {
             product_id: params.0.product_id,
             variant_id: params.0.variant_id,
             quantity: params.0.quantity,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
         };
 
         let cart = add_to_cart(&self.signer, lib_params).await.map_err(|e| {
@@ -880,11 +792,7 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             cart_id: params.0.cart_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         let cart = get_cart(&self.signer, lib_params).await.map_err(|e| {
@@ -913,11 +821,6 @@ impl TapMcpServer {
             cart_id: params.0.cart_id,
             item_id: params.0.item_id,
             quantity: params.0.quantity,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
         };
 
         let cart = update_cart_item(&self.signer, lib_params).await.map_err(|e| {
@@ -945,11 +848,7 @@ impl TapMcpServer {
             consumer_id: params.0.consumer_id,
             cart_id: params.0.cart_id,
             item_id: params.0.item_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         let cart = remove_from_cart(&self.signer, lib_params).await.map_err(|e| {
@@ -980,11 +879,6 @@ impl TapMcpServer {
             billing_address: params.0.billing_address.map(Into::into),
             delivery_option: params.0.delivery_option,
             promo_code: params.0.promo_code,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
         };
 
         let order = create_order(&self.signer, lib_params).await.map_err(|e| {
@@ -1011,11 +905,7 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             order_id: params.0.order_id,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
+            context: params.0.context.into(),
         };
 
         let order = get_order(&self.signer, lib_params).await.map_err(|e| {
@@ -1047,14 +937,9 @@ impl TapMcpServer {
             order_id: params.0.order_id,
             payment_method: params.0.payment_method.into(),
             merchant_public_key_pem: params.0.merchant_public_key_pem,
-            country_code: params.0.country_code,
-            zip: params.0.zip,
-            ip_address: params.0.ip_address,
-            user_agent: params.0.user_agent,
-            platform: params.0.platform,
         };
 
-        let result = process_payment(&self.signer, lib_params).await.map_err(|e| {
+        let result = process_payment_rate_limited(&self.signer, lib_params).await.map_err(|e| {
             error!(error = %e, "process_payment failed");
             McpError::invalid_request(format!("process_payment failed: {e}"), None)
         })?;

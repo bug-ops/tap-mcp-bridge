@@ -1,6 +1,6 @@
 # Spec 013 — `jwe` Subsystem: RFC 7516 Compact Serialization for APC Payment Data
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -69,7 +69,7 @@ Constants: `PROTECTED_HEADER_JSON = {"alg":"RSA-OAEP-256","enc":"A256GCM"}`
 | NFR-1 | Security | Ciphertext tampering (bit-flip in any of the 5 segments) MUST cause AEAD authentication failure — verified by an inline test |
 | NFR-2 | Compatibility | Whitespace variation in input PEM is tolerated (verified by an inline test) |
 | NFR-3 | Portability | `aws-lc-rs`'s FFI is incompatible with Miri; the affected tests are `#[cfg_attr(miri, ignore)]` |
-| NFR-4 | Performance | No `criterion` benchmark exists yet for JWE encryption — known gap, not resolved by this spec |
+| NFR-4 | Performance | JWE encryption is benchmarked in `tap-mcp-bridge/benches/tap_critical_paths.rs` (#246) |
 
 ## 5. Edge Cases and Error Handling
 
@@ -98,6 +98,8 @@ Constants: `PROTECTED_HEADER_JSON = {"alg":"RSA-OAEP-256","enc":"A256GCM"}`
 ## 7. Open Questions
 
 - `[NEEDS CLARIFICATION: does any current or planned merchant integration require JWE decryption (bridge as receiver), or is sender-only always sufficient given TAP's payment-container direction?]`
+
+Open gaps tracked as issues: no post-quantum key establishment (#347); no test loads a key below the RSA minimum (#368).
 
 ## 8. See Also
 

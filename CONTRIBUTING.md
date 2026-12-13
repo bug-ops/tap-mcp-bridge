@@ -15,9 +15,9 @@ This project follows the **[Microsoft Rust Guidelines](https://microsoft.github.
 
 ## Prerequisites
 
-- **Rust** 1.94+ (Edition 2024, resolver v3)
+- **Rust** 1.96+ (Edition 2024, resolver v3)
 - **Cargo**
-- **Optional**: `cargo-make`, `cargo-nextest`, `cargo-deny`
+- **Optional**: `cargo-make`, `cargo-nextest`, `cargo-deny`, `cargo-mutants`
 
 ## Setup
 
@@ -61,6 +61,22 @@ We use `cargo-make` for common tasks. If you don't have it installed, you can us
     ```bash
     cargo make format
     ```
+
+- **Mutation-test the cryptographic critical paths** (needs `cargo-mutants` and `cargo-nextest`; scope in `.cargo/mutants.toml`):
+
+    ```bash
+    cargo make mutants
+    ```
+
+## Warnings Are Errors
+
+`.cargo/config.toml` sets `build.warnings = "deny"`, so a local build fails on lint warnings, as CI does. To keep warnings non-fatal while you iterate:
+
+```bash
+CARGO_BUILD_WARNINGS=warn cargo build
+```
+
+Cargo 1.96 ignores this setting. The pinned toolchain in `rust-toolchain.toml` applies it; if you override the toolchain with 1.96, warnings do not fail the build.
 
 ## Pull Request Process
 

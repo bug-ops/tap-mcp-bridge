@@ -58,9 +58,11 @@
 
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use signature::Signer;
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::Result,
+    tap::{canonical_json, sign_base},
+};
 
 /// Agentic Consumer Recognition Object (ACRO).
 ///
@@ -139,7 +141,8 @@ impl Acro {
     ///
     /// # Errors
     ///
-    /// Returns [`BridgeError::CryptoError`] if signature generation fails.
+    /// Returns [`BridgeError::CryptoError`](crate::error::BridgeError::CryptoError) if signature
+    /// generation fails.
     ///
     /// # Examples
     ///
@@ -187,29 +190,9 @@ impl Acro {
         };
 
         // Generate signature over all fields except signature
-        let signature = acro.compute_signature(signing_key)?;
-        acro.signature = signature;
+        acro.signature = sign_base(&acro.signature_base()?, signing_key);
 
         Ok(acro)
-    }
-
-    /// Computes signature over ACRO fields.
-    ///
-    /// Signs all fields except the signature field itself using Ed25519.
-    /// The signature base is the canonical JSON representation of the ACRO
-    /// without the signature field.
-    fn compute_signature(&self, signing_key: &SigningKey) -> Result<String> {
-        // Create signature base: JSON of all fields except signature
-        let base = self.signature_base()?;
-
-        // Sign with Ed25519
-        let signature_bytes = signing_key.sign(base.as_bytes());
-
-        // Encode as base64url
-        Ok(base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            signature_bytes.to_bytes(),
-        ))
     }
 
     /// Creates signature base string (canonical JSON without signature field).
@@ -239,8 +222,7 @@ impl Acro {
             alg: &self.alg,
         };
 
-        serde_json::to_string(&base)
-            .map_err(|e| BridgeError::CryptoError(format!("ACRO JSON serialization failed: {e}")))
+        canonical_json("ACRO", &base)
     }
 }
 

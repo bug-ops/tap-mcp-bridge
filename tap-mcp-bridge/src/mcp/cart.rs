@@ -9,12 +9,14 @@ use tracing::{info, instrument};
 use crate::{
     error::Result,
     mcp::{
+        context::ConsumerContext,
         http::{
-            HttpMethod, build_url_with_query, create_http_client, execute_tap_request_with_acro,
+            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
+            parse_accepted, parse_response,
         },
         models::CartState,
     },
-    tap::{InteractionType, TapSigner, acro::ContextualData},
+    tap::{InteractionType, TapSigner},
 };
 
 /// Parameters for adding item to cart.
@@ -32,18 +34,6 @@ pub struct AddToCartParams {
     pub variant_id: Option<String>,
     /// Quantity to add.
     pub quantity: u32,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
 }
 
 /// Parameters for getting cart state.
@@ -56,17 +46,9 @@ pub struct GetCartParams {
     /// Cart ID.
     pub cart_id: String,
 
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// ACRO contextual data.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Parameters for updating cart item.
@@ -82,18 +64,6 @@ pub struct UpdateCartItemParams {
     pub item_id: String,
     /// New quantity.
     pub quantity: u32,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
 }
 
 /// Parameters for removing item from cart.
@@ -107,18 +77,9 @@ pub struct RemoveFromCartParams {
     pub cart_id: String,
     /// Cart item ID to remove.
     pub item_id: String,
-
-    // ACRO contextual data fields
-    /// ISO 3166-1 alpha-2 country code (e.g., "US").
-    pub country_code: String,
-    /// Postal code or city/state (max 16 chars).
-    pub zip: String,
-    /// Consumer device IP address.
-    pub ip_address: String,
-    /// Browser/device user agent.
-    pub user_agent: String,
-    /// Operating system platform.
-    pub platform: String,
+    /// Consumer context sent in the ACRO.
+    #[serde(flatten)]
+    pub context: ConsumerContext,
 }
 
 /// Request body for add to cart.
@@ -147,16 +108,6 @@ struct UpdateCartItemRequest {
 pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<CartState> {
     info!("adding item to cart");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     let request_body = AddToCartRequest {
         cart_id: params.cart_id,
         product_id: params.product_id,
@@ -166,23 +117,18 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
 
     let path = build_url_with_query("/cart/add", &[("consumer_id", &params.consumer_id)])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Post,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Post,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }
@@ -196,38 +142,23 @@ pub async fn add_to_cart(signer: &TapSigner, params: AddToCartParams) -> Result<
 pub async fn get_cart(signer: &TapSigner, params: GetCartParams) -> Result<CartState> {
     info!("fetching cart state");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     let path = build_url_with_query("/cart", &[
         ("cart_id", &params.cart_id),
         ("consumer_id", &params.consumer_id),
     ])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Get,
-        &path,
-        InteractionType::Browse,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Get,
+        path: &path,
+        interaction_type: InteractionType::Browse,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_response(&response, "cart state")?;
 
     Ok(cart)
 }
@@ -244,16 +175,6 @@ pub async fn update_cart_item(
 ) -> Result<CartState> {
     info!("updating cart item");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.item_id, "item_id")?;
 
     let request_body = UpdateCartItemRequest { quantity: params.quantity };
@@ -263,23 +184,18 @@ pub async fn update_cart_item(
         ("consumer_id", &params.consumer_id),
     ])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Put,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        Some(&request_body),
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Put,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::json(&request_body)?,
+        auth: None,
+    })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }
@@ -296,16 +212,6 @@ pub async fn remove_from_cart(
 ) -> Result<CartState> {
     info!("removing item from cart");
 
-    let contextual_data = ContextualData {
-        country_code: params.country_code,
-        zip: params.zip,
-        ip_address: params.ip_address,
-        device_data: crate::tap::acro::DeviceData {
-            user_agent: params.user_agent,
-            platform: params.platform,
-        },
-    };
-
     crate::mcp::tools::validate_path_id(&params.item_id, "item_id")?;
 
     let path = build_url_with_query(&format!("/cart/items/{}", params.item_id), &[
@@ -313,23 +219,18 @@ pub async fn remove_from_cart(
         ("consumer_id", &params.consumer_id),
     ])?;
 
-    let client = create_http_client()?;
-    let response = execute_tap_request_with_acro(
-        &client,
-        signer,
-        &params.merchant_url,
-        &params.consumer_id,
-        HttpMethod::Delete,
-        &path,
-        InteractionType::Checkout,
-        contextual_data,
-        None::<&()>,
-    )
+    let response = execute_tap_request(signer, TapRequest {
+        merchant_url: &params.merchant_url,
+        consumer_id: &params.consumer_id,
+        method: HttpMethod::Delete,
+        path: &path,
+        interaction_type: InteractionType::Checkout,
+        payload: TapPayload::Acro(params.context.into()),
+        auth: None,
+    })
     .await?;
 
-    let cart: CartState = serde_json::from_slice(&response).map_err(|e| {
-        crate::error::BridgeError::MerchantError(format!("failed to parse cart state: {e}"))
-    })?;
+    let cart: CartState = parse_accepted(&response)?;
 
     Ok(cart)
 }
@@ -347,11 +248,6 @@ mod tests {
             product_id: "prod-789".to_owned(),
             variant_id: None,
             quantity: 2,
-            country_code: "US".to_owned(),
-            zip: "94025".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Mozilla/5.0".to_owned(),
-            platform: "Linux".to_owned(),
         };
 
         assert_eq!(params.product_id, "prod-789");
@@ -367,11 +263,6 @@ mod tests {
             product_id: "prod-abc".to_owned(),
             variant_id: Some("var-small".to_owned()),
             quantity: 1,
-            country_code: "CA".to_owned(),
-            zip: "M5H2N2".to_owned(),
-            ip_address: "10.0.0.1".to_owned(),
-            user_agent: "Chrome/120.0".to_owned(),
-            platform: "Windows".to_owned(),
         };
 
         assert!(params.cart_id.is_none());
@@ -390,11 +281,6 @@ mod tests {
                 product_id: "prod-test".to_owned(),
                 variant_id: None,
                 quantity: qty,
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
             };
 
             assert_eq!(params.quantity, qty);
@@ -407,15 +293,17 @@ mod tests {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
             cart_id: "cart-abc".to_owned(),
-            country_code: "GB".to_owned(),
-            zip: "SW1A1AA".to_owned(),
-            ip_address: "192.168.0.100".to_owned(),
-            user_agent: "Safari/17.0".to_owned(),
-            platform: "macOS".to_owned(),
+            context: ConsumerContext {
+                country_code: "GB".to_owned(),
+                zip: "SW1A1AA".to_owned(),
+                ip_address: "192.168.0.100".to_owned(),
+                user_agent: "Safari/17.0".to_owned(),
+                platform: "macOS".to_owned(),
+            },
         };
 
         assert_eq!(params.cart_id, "cart-abc");
-        assert_eq!(params.country_code, "GB");
+        assert_eq!(params.context.country_code, "GB");
     }
 
     #[test]
@@ -426,11 +314,6 @@ mod tests {
             cart_id: "cart-789".to_owned(),
             item_id: "item-xyz".to_owned(),
             quantity: 5,
-            country_code: "FR".to_owned(),
-            zip: "75001".to_owned(),
-            ip_address: "172.16.0.1".to_owned(),
-            user_agent: "Firefox/121.0".to_owned(),
-            platform: "Linux".to_owned(),
         };
 
         assert_eq!(params.item_id, "item-xyz");
@@ -445,11 +328,6 @@ mod tests {
             cart_id: "cart-test".to_owned(),
             item_id: "item-test".to_owned(),
             quantity: 0,
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
         };
 
         assert_eq!(params.quantity, 0);
@@ -462,11 +340,13 @@ mod tests {
             consumer_id: "user-999".to_owned(),
             cart_id: "cart-remove".to_owned(),
             item_id: "item-remove".to_owned(),
-            country_code: "DE".to_owned(),
-            zip: "10115".to_owned(),
-            ip_address: "192.168.100.1".to_owned(),
-            user_agent: "Edge/120.0".to_owned(),
-            platform: "Windows".to_owned(),
+            context: ConsumerContext {
+                country_code: "DE".to_owned(),
+                zip: "10115".to_owned(),
+                ip_address: "192.168.100.1".to_owned(),
+                user_agent: "Edge/120.0".to_owned(),
+                platform: "Windows".to_owned(),
+            },
         };
 
         assert_eq!(params.item_id, "item-remove");
@@ -541,11 +421,13 @@ mod tests {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
                 cart_id: cart_id.to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
             assert_eq!(params.cart_id, cart_id);
@@ -563,11 +445,13 @@ mod tests {
                 consumer_id: "user-test".to_owned(),
                 cart_id: "cart-test".to_owned(),
                 item_id: item_id.to_owned(),
-                country_code: "US".to_owned(),
-                zip: "12345".to_owned(),
-                ip_address: "192.168.1.1".to_owned(),
-                user_agent: "Test/1.0".to_owned(),
-                platform: "Test".to_owned(),
+                context: ConsumerContext {
+                    country_code: "US".to_owned(),
+                    zip: "12345".to_owned(),
+                    ip_address: "192.168.1.1".to_owned(),
+                    user_agent: "Test/1.0".to_owned(),
+                    platform: "Test".to_owned(),
+                },
             };
 
             assert_eq!(params.item_id, item_id);
@@ -583,11 +467,6 @@ mod tests {
             product_id: "prod-test".to_owned(),
             variant_id: None,
             quantity: 1,
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
         };
 
         let params_with = AddToCartParams {
@@ -597,11 +476,6 @@ mod tests {
             product_id: "prod-test".to_owned(),
             variant_id: Some("var-test".to_owned()),
             quantity: 1,
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
         };
 
         assert!(params_without.variant_id.is_none());
@@ -619,22 +493,19 @@ mod tests {
             product_id: "prod-1".to_owned(),
             variant_id: None,
             quantity: 1,
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
         };
 
         let get_params = GetCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
             cart_id: cart_id.to_owned(),
-            country_code: "US".to_owned(),
-            zip: "12345".to_owned(),
-            ip_address: "192.168.1.1".to_owned(),
-            user_agent: "Test/1.0".to_owned(),
-            platform: "Test".to_owned(),
+            context: ConsumerContext {
+                country_code: "US".to_owned(),
+                zip: "12345".to_owned(),
+                ip_address: "192.168.1.1".to_owned(),
+                user_agent: "Test/1.0".to_owned(),
+                platform: "Test".to_owned(),
+            },
         };
 
         assert_eq!(add_params.cart_id.as_ref().unwrap(), &get_params.cart_id);

@@ -7,7 +7,10 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{BridgeError, Result};
+use crate::{
+    error::{BridgeError, Result},
+    mcp::models::CurrencyCode,
+};
 
 /// Maximum allowed usage quantity to prevent overflow and abuse.
 /// Set to 1 trillion units (10^12).
@@ -109,7 +112,7 @@ pub struct SubscriptionPlan {
     /// Whether plan is currently available for new subscriptions.
     pub active: bool,
     /// Currency code (ISO 4217).
-    pub currency: String,
+    pub currency: CurrencyCode,
     /// Metadata for merchant-specific extensions.
     #[serde(default)]
     pub metadata: serde_json::Value,
@@ -279,7 +282,7 @@ pub struct UsageSummary {
     /// Estimated charges for current usage.
     pub estimated_charges: Decimal,
     /// Currency code.
-    pub currency: String,
+    pub currency: CurrencyCode,
 }
 
 /// Usage for a single metric.
@@ -318,6 +321,8 @@ impl MetricUsage {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     // ========================================================================
@@ -334,7 +339,7 @@ mod tests {
     fn test_plan_id_empty_rejected() {
         let result = PlanId::new("");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -342,7 +347,7 @@ mod tests {
         let long_id = "a".repeat(65);
         let result = PlanId::new(long_id);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -363,7 +368,7 @@ mod tests {
     fn test_plan_id_rejects_path_traversal() {
         let result = PlanId::new("../etc/passwd");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -392,7 +397,7 @@ mod tests {
     fn test_subscription_id_empty_rejected() {
         let result = SubscriptionId::new("");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_));
     }
 
     #[test]
@@ -400,7 +405,7 @@ mod tests {
         let long_id = "b".repeat(65);
         let result = SubscriptionId::new(long_id);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_));
     }
 
     #[test]

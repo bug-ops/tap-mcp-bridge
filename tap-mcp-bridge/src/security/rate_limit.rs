@@ -62,11 +62,11 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use lru::LruCache;
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 use tracing::{debug, instrument, warn};
 
 use crate::{
@@ -575,6 +575,8 @@ impl RateLimitedSigner {
     reason = "test code uses panic for assertion on unexpected errors"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[tokio::test]
@@ -600,13 +602,14 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Next request should be rate limited
-        assert!(
-            matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)),
+        assert_matches!(
+            limiter.acquire().await,
+            Err(BridgeError::RateLimitExceeded),
             "Should be rate limited after burst exhausted"
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_refills_over_time() {
         let config = RateLimitConfig { requests_per_second: 10, burst_size: 1 };
 
@@ -619,20 +622,20 @@ mod tests {
         assert!(limiter.acquire().await.is_err());
 
         // Wait for refill (100ms = 0.1s * 10 req/s = 1 token)
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::advance(Duration::from_millis(100)).await;
 
         // Should now have a token available
         assert!(limiter.acquire().await.is_ok(), "Token should be refilled after waiting");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_caps_at_burst_size() {
         let config = RateLimitConfig { requests_per_second: 100, burst_size: 2 };
 
         let limiter = RateLimiter::new(config);
 
         // Wait long enough to generate many tokens
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
 
         // Should only allow burst_size requests (bucket capacity)
         assert!(limiter.acquire().await.is_ok());
@@ -640,7 +643,7 @@ mod tests {
         assert!(limiter.acquire().await.is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_blocking_waits() {
         let config = RateLimitConfig { requests_per_second: 10, burst_size: 1 };
 
@@ -718,15 +721,15 @@ mod tests {
         );
 
         // Third should be rate limited
-        assert!(matches!(
+        assert_matches!(
             rate_limited
                 .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
                 .await,
             Err(BridgeError::RateLimitExceeded)
-        ));
+        );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limited_signer_blocking_waits() {
         use ed25519_dalek::SigningKey;
 
@@ -781,7 +784,7 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Second request should be rate limited
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
     }
 
     #[tokio::test]
@@ -796,10 +799,10 @@ mod tests {
         }
 
         // Next should be rate limited
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_fractional_refill() {
         let config = RateLimitConfig {
             requests_per_second: 2, // 0.5 seconds per token
@@ -812,19 +815,19 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Wait for partial refill (250ms = 0.5 tokens at 2 req/s)
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
 
         // Should still be rate limited (need full token)
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
 
         // Wait another 250ms (total 500ms = 1 token)
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
 
         // Now should have a full token
         assert!(limiter.acquire().await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_precision_with_small_intervals() {
         let config = RateLimitConfig {
             requests_per_second: 100, // 10ms per token
@@ -836,10 +839,10 @@ mod tests {
         // Use up burst
         assert!(limiter.acquire().await.is_ok());
         assert!(limiter.acquire().await.is_ok());
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
 
         // Wait for exactly one token refill
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        tokio::time::advance(Duration::from_millis(15)).await;
 
         // Should have one token available
         assert!(limiter.acquire().await.is_ok());
@@ -884,12 +887,12 @@ mod tests {
         // Drain alice's bucket.
         assert!(limiter.acquire("alice").await.is_ok());
         assert!(limiter.acquire("alice").await.is_ok());
-        assert!(matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded));
 
         // Bob has an independent bucket; alice's exhaustion must not throttle him.
         assert!(limiter.acquire("bob").await.is_ok());
         assert!(limiter.acquire("bob").await.is_ok());
-        assert!(matches!(limiter.acquire("bob").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("bob").await, Err(BridgeError::RateLimitExceeded));
 
         // A third distinct key is also untouched by alice and bob.
         assert!(limiter.acquire("charlie").await.is_ok());
@@ -903,7 +906,7 @@ mod tests {
 
         // Drain alice's only token; her entry is now in the LRU map.
         assert!(limiter.acquire("alice").await.is_ok());
-        assert!(matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded));
 
         // Insert two more keys to push alice out of the LRU map.
         assert!(limiter.acquire("bob").await.is_ok());

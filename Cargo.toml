@@ -4,7 +4,7 @@ members = ["tap-mcp-bridge", "tap-mcp-server"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.96"
 authors = ["Andrei G. <andrei.g@my.com>"]
 license = "MIT OR Apache-2.0"
 version = "0.3.3"
@@ -18,13 +18,13 @@ aws-lc-rs = "1.17"
 base64 = "0.23"
 chrono = "0.4"
 criterion = "0.8"
-ed25519-dalek = "3.0.0-rc.0"
+ed25519-dalek = "3.0.0"
 hex = "0.4"
 jsonwebtoken = "11"
 lru = "0.19"
 proptest = "1"
 reqwest = { version = "0.13", default-features = false }
-rmcp = "3.0"
+rmcp = "~3.12"
 rust_decimal = "1.42"
 secrecy = "0.10"
 serde = "1"

@@ -109,64 +109,61 @@ impl RetryPolicy {
 
 /// Executes operation with exponential backoff retry.
 ///
-/// Retries the operation up to `max_attempts` times, with exponentially
-/// increasing delays between attempts. Only retries if the error is
-/// determined to be retryable by the error handler function.
+/// Calls the operation up to `max_attempts` times, with exponentially
+/// increasing delays between attempts. Only errors accepted by
+/// [`is_retryable`] are retried; any other error is returned at once, so that
+/// permanent failures are never repeated against a merchant.
+///
+/// Wrap only operations that are safe to repeat, such as reads: a state-changing request whose
+/// failure is retryable may already have been applied.
 ///
 /// # Examples
 ///
 /// ```
-/// use std::sync::{
-///     Arc,
-///     atomic::{AtomicU32, Ordering},
+/// use std::sync::atomic::{AtomicU32, Ordering};
+///
+/// use tap_mcp_bridge::{
+///     BridgeError,
+///     reliability::{RetryPolicy, retry_with_backoff},
 /// };
 ///
-/// use tap_mcp_bridge::reliability::{RetryPolicy, retry_with_backoff};
-///
-/// # async fn example() -> Result<String, String> {
+/// # async fn example() -> tap_mcp_bridge::Result<()> {
 /// let policy = RetryPolicy::default();
-/// let attempt = Arc::new(AtomicU32::new(0));
+/// let calls = AtomicU32::new(0);
 ///
-/// let result = retry_with_backoff(&policy, || {
-///     let attempt = Arc::clone(&attempt);
-///     async move {
-///         let n = attempt.fetch_add(1, Ordering::Relaxed);
-///         if n < 2 {
-///             Err("temporary failure".to_string())
-///         } else {
-///             Ok("success".to_string())
-///         }
-///     }
+/// let result: tap_mcp_bridge::Result<()> = retry_with_backoff(&policy, || {
+///     calls.fetch_add(1, Ordering::Relaxed);
+///     async { Err(BridgeError::InvalidInput("permanent".to_owned())) }
 /// })
-/// .await?;
+/// .await;
 ///
-/// assert_eq!(result, "success");
-/// # Ok(result)
+/// assert!(result.is_err());
+/// assert_eq!(calls.load(Ordering::Relaxed), 1);
+/// # Ok(())
 /// # }
 /// ```
 ///
 /// # Errors
 ///
-/// Returns the last error encountered if all retry attempts fail,
-/// or immediately returns non-retryable errors.
+/// Returns the first non-retryable error, or the last error once all attempts
+/// are used up.
 ///
 /// # Panics
 ///
 /// Panics if `max_attempts` is 0 (which would be a configuration error).
 /// Always configure `RetryPolicy` with at least 1 attempt.
-#[allow(clippy::missing_panics_doc, reason = "panic documented above")]
-pub async fn retry_with_backoff<F, Fut, T, E>(
+pub async fn retry_with_backoff<F, Fut, T>(
     policy: &RetryPolicy,
     mut operation: F,
-) -> Result<T, E>
+) -> Result<T, BridgeError>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: std::fmt::Display,
+    Fut: Future<Output = Result<T, BridgeError>>,
 {
-    let mut last_error = None;
+    assert!(policy.max_attempts > 0, "max_attempts must be at least 1");
+    let mut attempt = 0;
 
-    for attempt in 0..policy.max_attempts {
+    loop {
         match operation().await {
             Ok(value) => {
                 if attempt > 0 {
@@ -175,27 +172,23 @@ where
                 return Ok(value);
             }
             Err(error) => {
+                if attempt + 1 >= policy.max_attempts || !is_retryable(&error) {
+                    return Err(error);
+                }
+
+                let delay = policy.delay_for_attempt(attempt);
                 tracing::warn!(
                     attempt = attempt + 1,
                     max_attempts = policy.max_attempts,
+                    delay_ms = delay.as_millis(),
                     error = %error,
-                    "Operation failed, will retry if retryable"
+                    "Operation failed, retrying"
                 );
-
-                last_error = Some(error);
-
-                // Don't sleep after the last attempt
-                if attempt + 1 < policy.max_attempts {
-                    let delay = policy.delay_for_attempt(attempt);
-                    tracing::debug!(delay_ms = delay.as_millis(), "Sleeping before retry");
-                    tokio::time::sleep(delay).await;
-                }
+                tokio::time::sleep(delay).await;
+                attempt += 1;
             }
         }
     }
-
-    // All attempts exhausted, return last error
-    Err(last_error.expect("at least one attempt should have been made"))
 }
 
 /// Determines if an error is retryable.
@@ -206,6 +199,10 @@ where
 /// Returns `false` for errors that indicate permanent failures or client-side
 /// issues that won't be resolved by retrying, such as validation errors,
 /// authentication failures, or protocol violations.
+///
+/// `true` means the failure looks transient, not that repeating the request is safe. A merchant
+/// may have applied a state-changing request (payment, order, cart, subscription) before the
+/// timeout, dropped connection or 5xx, so repeating it can pay or order twice.
 ///
 /// # Examples
 ///
@@ -225,7 +222,7 @@ where
 ///
 /// - HTTP timeouts
 /// - Connection failures
-/// - Server errors (5xx status codes)
+/// - Server errors (5xx status codes), including [`BridgeError::MerchantStatus`]
 ///
 /// # Non-Retryable Errors
 ///
@@ -234,7 +231,7 @@ where
 /// - Merchant protocol errors (indicate incompatibility)
 /// - Security errors (replay attacks, expired requests)
 #[must_use]
-#[allow(
+#[expect(
     clippy::match_same_arms,
     reason = "separate arms for clarity and future extensibility"
 )]
@@ -278,6 +275,9 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         | BridgeError::PaymentMethodChangeError(_)
         | BridgeError::SubscriptionNotFound(_)
         | BridgeError::PlanNotFound(_) => false,
+        // A client error will not change on retry, a server error may
+        BridgeError::MerchantStatus { status, .. } => status.is_server_error(),
+        BridgeError::ResponseTooLarge { .. } | BridgeError::AcceptedResponseUnreadable => false,
     }
 }
 
@@ -291,6 +291,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    fn unavailable() -> BridgeError {
+        BridgeError::MerchantStatus {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            excerpt: String::new(),
+        }
+    }
 
     #[test]
     fn test_retry_policy_default() {
@@ -380,7 +387,7 @@ mod tests {
                 drop(c);
 
                 if current < 3 {
-                    Err(BridgeError::MerchantError("temporary failure".to_string()))
+                    Err(unavailable())
                 } else {
                     Ok::<i32, BridgeError>(42)
                 }
@@ -404,7 +411,7 @@ mod tests {
                 let mut c = count.lock().unwrap();
                 *c += 1;
                 drop(c);
-                Err::<i32, BridgeError>(BridgeError::SignatureError("persistent error".to_string()))
+                Err::<i32, BridgeError>(unavailable())
             }
         })
         .await;
@@ -413,7 +420,7 @@ mod tests {
         assert_eq!(*call_count.lock().unwrap(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_retry_with_backoff_timing() {
         let policy = RetryPolicy {
             max_attempts: 3,
@@ -423,7 +430,7 @@ mod tests {
         };
         let call_count = Arc::new(Mutex::new(0));
 
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let count_clone = Arc::clone(&call_count);
         let _result = retry_with_backoff(&policy, || {
             let count = Arc::clone(&count_clone);
@@ -431,7 +438,7 @@ mod tests {
                 let mut c = count.lock().unwrap();
                 *c += 1;
                 drop(c);
-                Err::<i32, BridgeError>(BridgeError::CryptoError("error".to_string()))
+                Err::<i32, BridgeError>(unavailable())
             }
         })
         .await;
@@ -439,7 +446,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         // Should have delays: 10ms + 20ms = 30ms minimum
-        // Allow some overhead for test execution
+        // The paused clock makes this independent of host load
         assert!(elapsed >= Duration::from_millis(30), "Expected at least 30ms, got {elapsed:?}");
         assert_eq!(*call_count.lock().unwrap(), 3);
     }

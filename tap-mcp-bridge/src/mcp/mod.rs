@@ -49,7 +49,7 @@
 //! ```rust,no_run
 //! use ed25519_dalek::SigningKey;
 //! use tap_mcp_bridge::{
-//!     mcp::{CheckoutParams, checkout_with_tap},
+//!     mcp::{CheckoutParams, checkout_with_tap, context::ConsumerContext},
 //!     tap::TapSigner,
 //! };
 //!
@@ -61,11 +61,13 @@
 //!     merchant_url: "https://merchant.example.com/checkout".to_string(),
 //!     consumer_id: "user-123".to_string(),
 //!     intent: "payment".to_string(),
-//!     country_code: "US".to_string(),
-//!     zip: "94025".to_string(),
-//!     ip_address: "192.168.1.100".to_string(),
-//!     user_agent: "Mozilla/5.0".to_string(),
-//!     platform: "macOS".to_string(),
+//!     context: ConsumerContext {
+//!         country_code: "US".to_string(),
+//!         zip: "94025".to_string(),
+//!         ip_address: "192.168.1.100".to_string(),
+//!         user_agent: "Mozilla/5.0".to_string(),
+//!         platform: "macOS".to_string(),
+//!     },
 //! };
 //!
 //! let result = checkout_with_tap(&signer, params).await?;
@@ -75,6 +77,7 @@
 //! ```
 
 pub mod cart;
+pub mod context;
 pub mod http;
 pub mod models;
 pub mod orders;

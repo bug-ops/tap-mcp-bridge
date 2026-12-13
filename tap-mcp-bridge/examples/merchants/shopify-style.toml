@@ -36,7 +36,7 @@ created_at = "created_at"
 # Shopify uses cursor-based pagination
 pagination = "cursor_based"
 
-# Shopify requires OAuth2 or private app token
+# Shopify requires a private app token
 [auth]
 type = "bearer"
 env_var = "SHOPIFY_ACCESS_TOKEN"

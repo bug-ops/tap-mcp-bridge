@@ -1,6 +1,6 @@
 # Spec 011 — `process_payment` discards ACRO/ID-token signature; ACRO has no wire slot for any body-bearing TAP request
 
-**Status**: Draft
+**Status**: Implemented (2026-12-13, hardening batch: #239, #242). Position B applied to every body-bearing call; the Problem Statement below describes the code before the change
 **Priority**: P1 (High — matches issue #239 severity; scope is broader than originally filed)
 **Type**: Bug fix / design decision (resolves the "NEEDS SPEC" flag on #239)
 **Owner**: TBD
@@ -46,7 +46,7 @@ substitutes for it wholesale. Cross-referencing every call site:
 | `tools::browse_merchant` (private variant, `tools.rs:255`) | GET | n/a — always ACRO body | Yes — no other payload exists |
 | `cart::add_to_cart` (`cart.rs:170`) | POST | `Some(&request_body)` | **No** — ACRO generated, discarded |
 | `cart::update_cart_item` (`cart.rs:267`) | PUT | `Some(&request_body)` | **No** |
-| `cart::remove_from_cart` (`cart.rs:317`) | DELETE | `Some(&request_body)` | **No** |
+| `cart::remove_from_cart` (`cart.rs:317`) | DELETE | `None` | Yes — ACRO *is* the body |
 | `subscriptions::tools` (6 POST/PUT calls, e.g. `:589`, `:639`, `:711`, `:773`, `:840`, `:899`, `:963`, `:1077`, `:1141`) | POST/PUT | `Some(&request_body)` | **No** |
 | `payment::process_payment` (`http.rs:249-312`, custom-nonce variant) | POST | always `Some` (no `Option` at all) | **No** (issue #239) |
 
@@ -240,9 +240,18 @@ the follow-up this spec requires.
 
 - `[NEEDS CLARIFICATION: is there authoritative TAP specification text (beyond what's referenced in this codebase's module docs) that defines a header or body-envelope mechanism for ACRO to accompany a request that already carries its own JSON payload? This spec's recommendation (Position B) is contingent on no such mechanism being currently implementable in this codebase; if TAP reference material surfaces one, Position A should be revisited via a new spec scoped across all affected endpoints, not just process_payment.]`
 - `[NEEDS CLARIFICATION: does removing consumer-context collection from process_payment reduce this bridge's fraud-prevention posture in a way that matters to a specific merchant integration, or is APC (Agentic Payment Container) alone considered sufficient for payment-stage authentication, with ACRO reserved for browse/cart-context establishment only? If the latter, this strengthens Position B further — ACRO may be architecturally scoped to browse/read interactions by design, not merely by implementation gap.]`
-- `[NEEDS CLARIFICATION: should the FR-5 follow-up issue be filed as part of this spec's closure, or deferred until #240's shared-executor refactor is scheduled, since fixing the Some(request_body) call sites likely touches the same executor code #240 targets?]`
+- Resolved: the FR-5 follow-up was filed as #242 and implemented in the same change as #239 and #240.
+
+## Implementation Record (2026-12-13)
+
+- One executor, `mcp::http::execute_tap_request`, replaces the two executors named above (#240). Its payload is either the ACRO (no other body), a JSON operation payload (no ACRO or ID token is generated), or a prepared body that embeds an APC.
+- Calls that send the ACRO as the body: `checkout_with_tap`, `browse_merchant`, every read, and `cart::remove_from_cart` (DELETE).
+- `ProcessPaymentParams` and the other body-bearing parameter structs no longer carry consumer context fields; the calls that send an ACRO take it as `context: ConsumerContext`.
+- Nonce correlation: the ACRO `nonce` and the ID token `nonce` claim equal the `Signature-Input` nonce of the same attempt, and the APC `nonce` of `process_payment`, `create_subscription` (with a payment method) and `update_payment_method` equals the signature nonce of that request.
 
 ## See Also
+
+
 
 - [Issue #239](https://github.com/bug-ops/tap-mcp-bridge/issues/239) — original finding this spec resolves
 - [Issue #240](https://github.com/bug-ops/tap-mcp-bridge/issues/240) — near-duplicate executor logic; FR-7 recommends coordinating implementation order
