@@ -9,45 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- Minimum supported Rust version is 1.96 (#247)
-- Consumer context fields are removed from 12 body-bearing `*Params` and four MCP tool schemas; the rest take them as `context: ConsumerContext` (#239, #242, #229, #256)
-- `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#240)
-- Non-2xx responses return `BridgeError::MerchantStatus` with a redacted excerpt; bodies over 4 MiB return `ResponseTooLarge` (#240, #245)
-- Card expiry, account type and `currency` fields are typed; malformed values are rejected (#255, #244)
-- OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232)
-- `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251)
-- `MerchantApi::auth_config` returns `MerchantAuth`; `[auth]` requires `base_url`, credentials go only to its origin, and errors of authenticated requests carry no merchant excerpt (#232)
-- State-changing requests answered 2xx with an unreadable response return the new non-retryable `BridgeError::AcceptedResponseUnreadable` (#244)
+- Minimum supported Rust version is 1.96 (#247) (#370)
+- Consumer context fields are removed from 12 body-bearing `*Params` and four MCP tool schemas; the rest take them as `context: ConsumerContext` (#239, #242, #229, #256) (#370)
+- `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#240) (#370)
+- Non-2xx responses return `BridgeError::MerchantStatus` with a redacted excerpt; bodies over 4 MiB return `ResponseTooLarge` (#240, #245) (#370)
+- Card expiry, account type and `currency` fields are typed; malformed values are rejected (#255, #244) (#370)
+- OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232) (#370)
+- `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251) (#370)
+- `MerchantApi::auth_config` returns `MerchantAuth`; `[auth]` requires `base_url`, credentials go only to its origin, and errors of authenticated requests carry no merchant excerpt (#232) (#370)
+- State-changing requests answered 2xx with an unreadable response return the new non-retryable `BridgeError::AcceptedResponseUnreadable` (#244) (#370)
 
 ### Added
 
-- Critical path benchmarks and `cargo make mutants` (#246, #249)
+- Critical path benchmarks and `cargo make mutants` (#246, #249) (#370)
 
 ### Fixed
 
-- `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231)
-- `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231)
-- ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires
-- Merchant API key and Bearer auth are sent with product requests (#232)
-- The `process_payment` MCP tool is rate limited (#250)
-- Audit log redaction no longer panics, and `redact_consumer_id` masks short identifiers (#241)
-- The circuit breaker opens only on consecutive failures; GETs without a JSON payload are retried behind it, up to about 90 s against a hanging merchant (#251)
-- Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#240)
-- Documentation no longer claims a Prometheus metrics endpoint (#238)
-- `checkout_with_tap` and `browse_merchant` no longer fail on a 2xx with a truncated or oversized body (#245)
-- Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240)
-- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at any `RUST_LOG` level; `rmcp` logs are capped at `warn`
-- Parse errors for successful merchant responses no longer quote response values
-- `rmcp` is held at 3.12 so that `tools/call` with `"arguments": null` keeps working
+- `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
+- `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231) (#370)
+- ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires (#370)
+- Merchant API key and Bearer auth are sent with product requests (#232) (#370)
+- The `process_payment` MCP tool is rate limited (#250) (#370)
+- Audit log redaction no longer panics, and `redact_consumer_id` masks short identifiers (#241) (#370)
+- The circuit breaker opens only on consecutive failures; GETs without a JSON payload are retried behind it, up to about 90 s against a hanging merchant (#251) (#370)
+- Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#240) (#370)
+- Documentation no longer claims a Prometheus metrics endpoint (#238) (#370)
+- `checkout_with_tap` and `browse_merchant` no longer fail on a 2xx with a truncated or oversized body (#245) (#370)
+- Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240) (#370)
+- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at any `RUST_LOG` level; `rmcp` logs are capped at `warn` (#370)
+- Parse errors for successful merchant responses no longer quote response values (#370)
+- `rmcp` is held at 3.12 so that `tools/call` with `"arguments": null` keeps working (#370)
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)
 - Bump `rustls` to 0.23.46, `rustls-webpki` to 0.103.16, `webpki-root-certs` to 1.0.10 to clear RUSTSEC-2026-0382/0383 and the rustls resumption advisory failing the Security Audit job (#309)
 - Pin `rust-toolchain.toml` to `nightly-2026-08-14` instead of the floating `nightly` channel — a later nightly (rustc 1.100.0-nightly, 2026-08-21) hit an internal compiler error (`unexpected rigid alias in layout_of after normalization`) in clippy's `large_futures` pass on this codebase's async fns with opaque return types, failing `cargo clippy --all-targets --all-features -- -D warnings` workspace-wide
 
 ### Changed
 
-- Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235)
-- Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331)
-- Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257)
+- Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
+- Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331) (#370)
+- Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257) (#370)
 - Moved the SDD spec archive from the untracked `.local/specs/` working folder to a
   git-tracked top-level `specs/` directory, mirroring the convention used by sibling
   projects (zeph, exarch, mcp-execution). All 11 existing specs (`001`–`011`) and
