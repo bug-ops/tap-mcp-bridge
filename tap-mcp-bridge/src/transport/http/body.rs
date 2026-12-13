@@ -15,6 +15,9 @@ const EXCERPT_SOURCE_BYTES: usize = 1024;
 /// Longest excerpt carried by [`BridgeError::MerchantStatus`].
 const MAX_EXCERPT_BYTES: usize = 512;
 const MASK: &str = "[masked]";
+/// How many times JSON escapes are decoded, for a body echoed as a string inside another one. The
+/// bound keeps a crafted value from being decoded once per byte.
+const ESCAPE_DECODING_PASSES: usize = 4;
 
 /// Whether an error response may be quoted in the error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +64,19 @@ pub(crate) async fn read_response(
 /// Reports a failed write whose effect on the merchant is unknown as
 /// [`BridgeError::OutcomeUnknown`].
 ///
-/// Apply it only to the result of sending the request to the merchant. A request that never left
-/// (connect or build failure), one the merchant rejected, and a redirect that the client refused to
-/// follow keep their errors, as does any failed read.
+/// Apply it only to the result of sending the request to the merchant. A redirect status does not
+/// prove that the write was refused (`303` usually follows a processed `POST`), so it is unknown
+/// like a server error. A request that never left (connect or build failure) and one the merchant
+/// rejected keep their errors, as does any failed read.
 pub(crate) fn classify_failure(method: HttpMethod, error: BridgeError) -> BridgeError {
     let Ok(method) = WriteMethod::try_from(method) else {
         return error;
     };
     let unknown = match &error {
         BridgeError::HttpError(e) => !(e.is_connect() || e.is_builder() || e.is_redirect()),
-        BridgeError::MerchantStatus { status, .. } => status.is_server_error(),
+        BridgeError::MerchantStatus { status, .. } => {
+            status.is_server_error() || status.is_redirection()
+        }
         _ => false,
     };
     if unknown {
@@ -112,23 +118,28 @@ async fn read_excerpt(mut response: Response, sent: &[&str]) -> String {
 }
 
 fn excerpt(body: &[u8], sent: &[&str]) -> String {
-    // Control characters go first, so that they cannot hide a card number from redaction.
-    let line = printable(&String::from_utf8_lossy(body)).replace("\\/", "/");
+    let cut = body.len() >= EXCERPT_SOURCE_BYTES;
+    // Escapes and control characters go first, so that they cannot hide a value from masking.
+    let line = printable(&unescape_json(&String::from_utf8_lossy(body), cut));
     // Cards go before sent values: masking a zip inside a card number would hide the rest of it.
     let mut text = redact_sensitive(&line);
 
     let mut values: Vec<String> = sent
         .iter()
-        .map(|value| printable(value))
+        // The same decoding as for the body, so that both spell a value alike. A trailing
+        // backslash would join the quote that follows the value in an echo.
+        .map(|value| printable(unescape_json(value, false).trim_end_matches('\\')))
         .filter(|value| !value.is_empty())
         .collect();
-    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    for value in &values {
-        text = text.replace(value.as_str(), MASK);
-    }
-    if body.len() >= EXCERPT_SOURCE_BYTES {
-        drop_cut_value(&mut text, &values);
-    }
+    values.sort_unstable();
+    values.dedup();
+    // A value that the read limit cut in two is left out of the excerpt altogether.
+    let end = if cut {
+        start_of_cut_value(&text, &values)
+    } else {
+        text.len()
+    };
+    text = mask_values(&text, &values, end);
 
     let mut masked = mask_tokens(&text);
     masked.truncate(masked.floor_char_boundary(MAX_EXCERPT_BYTES));
@@ -150,18 +161,154 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-/// Removes the start of a sent value that the read limit cut in two.
-fn drop_cut_value(text: &mut String, values: &[String]) {
-    text.truncate(text.trim_end_matches(char::REPLACEMENT_CHARACTER).len());
+/// Decodes JSON string escapes, so that a sent value is found however the merchant spelled it.
+///
+/// With `cut`, an escape that the read limit left incomplete at the end is dropped, as it would
+/// hide the start of a value before it.
+fn unescape_json(text: &str, cut: bool) -> String {
+    let mut decoded = text.to_owned();
+    for _ in 0..ESCAPE_DECODING_PASSES {
+        let next = unescape_once(&decoded, cut);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    decoded
+}
+
+fn unescape_once(text: &str, cut: bool) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, escape)) = rest.split_once('\\') {
+        decoded.push_str(before);
+        match read_escape(escape) {
+            Escape::Decoded(c, tail) => {
+                decoded.push(c);
+                rest = tail;
+            }
+            Escape::Incomplete if cut => return decoded,
+            Escape::Incomplete | Escape::Literal => {
+                decoded.push('\\');
+                rest = escape;
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// What follows a backslash.
+enum Escape<'a> {
+    /// A JSON escape, with the text after it.
+    Decoded(char, &'a str),
+    /// The text ends inside an escape.
+    Incomplete,
+    /// Not a JSON escape.
+    Literal,
+}
+
+fn read_escape(text: &str) -> Escape<'_> {
+    let mut chars = text.chars();
+    match chars.next() {
+        None => Escape::Incomplete,
+        Some(c @ ('"' | '\\' | '/')) => Escape::Decoded(c, chars.as_str()),
+        Some('b' | 'f' | 'n' | 'r' | 't') => Escape::Decoded(' ', chars.as_str()),
+        Some('u') => read_unicode_escape(chars.as_str()),
+        Some(_) => Escape::Literal,
+    }
+}
+
+/// Reads the digits of a `\u` escape, and the second escape of a surrogate pair.
+fn read_unicode_escape(text: &str) -> Escape<'_> {
+    let (first, tail) = match read_code_unit(text) {
+        Ok(unit) => unit,
+        Err(escape) => return escape,
+    };
+    if let Some(c) = char::from_u32(first.into()) {
+        return Escape::Decoded(c, tail);
+    }
+    let Some(second) = tail.strip_prefix("\\u") else {
+        return if "\\u".starts_with(tail) {
+            Escape::Incomplete
+        } else {
+            Escape::Literal
+        };
+    };
+    match read_code_unit(second) {
+        Ok((second, tail)) => match char::decode_utf16([first, second]).next() {
+            Some(Ok(c)) => Escape::Decoded(c, tail),
+            _ => Escape::Literal,
+        },
+        Err(escape) => escape,
+    }
+}
+
+fn read_code_unit(text: &str) -> std::result::Result<(u16, &str), Escape<'_>> {
+    let is_hex = |digits: &str| digits.bytes().all(|b| b.is_ascii_hexdigit());
+    match text.split_at_checked(4) {
+        Some((digits, tail)) if is_hex(digits) => u16::from_str_radix(digits, 16)
+            .map(|unit| (unit, tail))
+            .map_err(|_| Escape::Literal),
+        None if text.len() < 4 && is_hex(text) => Err(Escape::Incomplete),
+        _ => Err(Escape::Literal),
+    }
+}
+
+/// Copies `text` up to `end`, writing one [`MASK`] for every run of overlapping occurrences of
+/// `values`.
+///
+/// Every occurrence is found in the unmasked text, so a value cannot match inside a mask and the
+/// result grows at most by the length of a mask per byte of `text`.
+fn mask_values(text: &str, values: &[String], end: usize) -> String {
+    // For each byte offset, where the longest occurrence starting there ends.
+    let mut reach = vec![0; text.len()];
+    for value in values {
+        let step = value.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(found) = text.get(from..).and_then(|rest| rest.find(value.as_str())) {
+            let start = from + found;
+            if let Some(reached) = reach.get_mut(start) {
+                *reached = (start + value.len()).max(*reached);
+            }
+            from = start + step;
+        }
+    }
+
+    let mut masked = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, &reached) in reach.iter().enumerate().take(end) {
+        if reached == 0 {
+            continue;
+        }
+        if start >= copied {
+            masked.push_str(text.get(copied..start).unwrap_or_default());
+            masked.push_str(MASK);
+        }
+        copied = copied.max(reached);
+    }
+    masked.push_str(text.get(copied..end).unwrap_or_default());
+    masked
+}
+
+/// Where the start of a sent value that the read limit cut in two begins, or the end of `text`
+/// without the character the limit cut.
+fn start_of_cut_value(text: &str, values: &[String]) -> usize {
+    let text = text.trim_end_matches(char::REPLACEMENT_CHARACTER);
     let cut = values
         .iter()
-        .flat_map(|value| value.char_indices().skip(1).map(|(end, _)| value.split_at(end).0))
+        .flat_map(|value| {
+            // A prefix longer than the text cannot be its suffix.
+            value
+                .char_indices()
+                .skip(1)
+                .map(|(end, _)| value.split_at(end).0)
+                .take_while(|prefix| prefix.len() <= text.len())
+        })
         .filter(|prefix| text.ends_with(prefix))
         .map(str::len)
         .max();
-    if let Some(cut) = cut {
-        text.truncate(text.len() - cut);
-    }
+    text.len() - cut.unwrap_or(0)
 }
 
 /// Masks JWS and JWE compact tokens, including ones cut short: base64url of `{"` is `eyJ`.
@@ -209,7 +356,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_classify_failure_reports_unknown_writes() {
-        for error in [dropped_request().await, status(StatusCode::BAD_GATEWAY)] {
+        let redirected = status(StatusCode::SEE_OTHER);
+        for error in [dropped_request().await, status(StatusCode::BAD_GATEWAY), redirected] {
             let classified = classify_failure(HttpMethod::Put, error);
             assert_matches!(classified, BridgeError::OutcomeUnknown {
                 method: WriteMethod::Put,
@@ -270,6 +418,50 @@ mod tests {
         let body = format!("{token}203.0.11");
         assert_eq!(body.len(), EXCERPT_SOURCE_BYTES);
         assert_eq!(excerpt(body.as_bytes(), &SENT), "[masked] ");
+    }
+
+    #[test]
+    fn test_excerpt_does_not_match_sent_values_inside_its_own_masks() {
+        // Replacing one value after another would double the text with every pair.
+        let sent: Vec<&str> = ["[mas", "ked]"].into_iter().cycle().take(80).collect();
+        assert_eq!(excerpt(b"[masked]", &sent), "[masked][masked]");
+    }
+
+    #[test]
+    fn test_excerpt_writes_one_mask_for_overlapping_values() {
+        assert_eq!(
+            excerpt(b"a abcdef aaaaa z", &["abcd", "cdef", "aaaa"]),
+            "a [masked] [masked] z"
+        );
+    }
+
+    #[test]
+    fn test_excerpt_drops_a_cut_value_that_holds_another_sent_value() {
+        let body = format!("{}203.0.11", " ".repeat(EXCERPT_SOURCE_BYTES - 8));
+        let text = excerpt(body.as_bytes(), &["203.0.113.77", "203.0"]);
+        assert!(!text.contains("[masked]") && !text.contains(".11"), "{text:?}");
+    }
+
+    #[test]
+    fn test_excerpt_masks_values_echoed_with_json_escapes() {
+        let sent = ["Jürgen Müller", r#"12 "Old" Mill Road"#, r"C:\dir\file", "🏠 home"];
+        let ascii = br#"{"a":"J\u00fcrgen M\u00FCller","b":"12 \"Old\" Mill Road","c":"C:\\dir\\file","d":"\ud83c\udfe0 home"}"#;
+        let nested = br#"{"echo":"{\"a\":\"J\\u00fcrgen M\\u00fcller\",\"b\":\"12 \\\"Old\\\" Mill Road\"}"}"#;
+        assert_eq!(
+            excerpt(ascii, &sent),
+            r#"{"a":"[masked]","b":"[masked]","c":"[masked]","d":"[masked]"}"#
+        );
+        assert_eq!(excerpt(nested, &sent), r#"{"echo":"{"a":"[masked]","b":"[masked]"}"}"#);
+    }
+
+    #[test]
+    fn test_excerpt_drops_a_value_cut_inside_an_escape() {
+        for tail in [r"J\", r"J\u00f", r"J\\u0", r"J\ud83c", r"J\ud83c\ud"] {
+            // A masked token fills the read limit without filling the excerpt.
+            let token = format!("eyJ{}", "a".repeat(EXCERPT_SOURCE_BYTES));
+            let body = format!("{token} to=Jü{tail}");
+            assert_eq!(excerpt(body.as_bytes(), &["JüJ🏠"]), "[masked] to=", "{tail}");
+        }
     }
 
     #[test]

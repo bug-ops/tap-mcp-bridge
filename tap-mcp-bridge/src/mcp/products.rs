@@ -10,13 +10,13 @@ use crate::{
     error::Result,
     mcp::{
         context::ConsumerContext,
-        http::{
-            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_response, validate_search_param,
-        },
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request, validate_search_param},
+        ids::ProductId,
+        merchant_io,
         models::{Product, ProductCatalog},
     },
     merchant::MerchantApi,
+    security::redact_consumer_id,
     tap::{InteractionType, TapSigner},
 };
 
@@ -51,19 +51,10 @@ pub struct GetProductParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Product ID.
-    pub product_id: String,
+    pub product_id: ProductId,
     /// Consumer context sent in the ACRO.
     #[serde(flatten)]
     pub context: ConsumerContext,
-}
-
-/// Response from merchant's product catalog endpoint.
-#[derive(Debug, Deserialize)]
-struct ProductCatalogResponse {
-    products: Vec<Product>,
-    total: u32,
-    page: u32,
-    per_page: u32,
 }
 
 /// Retrieves product catalog from merchant with TAP authentication.
@@ -111,7 +102,7 @@ struct ProductCatalogResponse {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn get_products<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -127,29 +118,24 @@ pub async fn get_products<M: MerchantApi>(
         validate_search_param(search, "search")?;
     }
 
-    // Build query parameters with proper URL encoding
+    let style = merchant.pagination();
+    let page = (Some(params.page.unwrap_or(1)), Some(params.per_page.unwrap_or(20)));
+    let pages = merchant_io::page_params(style, page.0, page.1)?;
     let mut query_params = vec![("consumer_id", params.consumer_id.as_str())];
-
-    let category_str;
     if let Some(ref category) = params.category {
-        category_str = category.as_str();
-        query_params.push(("category", category_str));
+        query_params.push(("category", category));
     }
-
-    let search_str;
     if let Some(ref search) = params.search {
-        search_str = search.as_str();
-        query_params.push(("search", search_str));
+        query_params.push(("search", search));
     }
+    query_params.extend(pages.iter().map(|(name, value)| (*name, value.as_str())));
 
-    let page = params.page.unwrap_or(1);
-    let per_page = params.per_page.unwrap_or(20);
-    let page_str = page.to_string();
-    let per_page_str = per_page.to_string();
-    query_params.push(("page", &page_str));
-    query_params.push(("per_page", &per_page_str));
-
-    let path = build_url_with_query("/products", &query_params)?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().products_endpoint(),
+        &query_params,
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -162,14 +148,8 @@ pub async fn get_products<M: MerchantApi>(
     })
     .await?;
 
-    let catalog: ProductCatalogResponse = parse_response(&response, "catalog")?;
-
-    Ok(ProductCatalog {
-        products: catalog.products,
-        total: catalog.total,
-        page: catalog.page,
-        per_page: catalog.per_page,
-    })
+    let catalog = merchant_io::read_page(mapper, style, page, "products", &response, "catalog")?;
+    merchant.to_standard_catalog(catalog)
 }
 
 /// Retrieves a single product from merchant with TAP authentication.
@@ -186,6 +166,7 @@ pub async fn get_products<M: MerchantApi>(
 /// use tap_mcp_bridge::{
 ///     mcp::{
 ///         context::ConsumerContext,
+///         ids::ProductId,
 ///         products::{GetProductParams, get_product},
 ///     },
 ///     tap::TapSigner,
@@ -199,7 +180,7 @@ pub async fn get_products<M: MerchantApi>(
 /// let params = GetProductParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     product_id: "prod-456".into(),
+///     product_id: ProductId::new("prod-456")?,
 ///     context: ConsumerContext {
 ///         country_code: "US".into(),
 ///         zip: "94025".into(),
@@ -214,7 +195,7 @@ pub async fn get_products<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, product_id = %params.product_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), product_id = %params.product_id))]
 pub async fn get_product<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -222,12 +203,12 @@ pub async fn get_product<M: MerchantApi>(
 ) -> Result<Product> {
     info!("fetching product details");
 
-    crate::mcp::tools::validate_path_id(&params.product_id, "product_id")?;
-
-    let path = build_url_with_query(&format!("/products/{}", params.product_id), &[(
-        "consumer_id",
-        &params.consumer_id,
-    )])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().product_endpoint(&params.product_id),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -240,9 +221,7 @@ pub async fn get_product<M: MerchantApi>(
     })
     .await?;
 
-    let product: Product = parse_response(&response, "product")?;
-
-    Ok(product)
+    merchant.to_standard_product(merchant_io::read(mapper, &response, "product")?)
 }
 
 #[cfg(test)]
@@ -344,7 +323,7 @@ mod tests {
         let params = GetProductParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            product_id: "prod-456".to_owned(),
+            product_id: ProductId::new("prod-456").unwrap(),
             context: ConsumerContext {
                 country_code: "US".to_owned(),
                 zip: "94025".to_owned(),
@@ -354,7 +333,7 @@ mod tests {
             },
         };
 
-        assert_eq!(params.product_id, "prod-456");
+        assert_eq!(params.product_id.as_str(), "prod-456");
     }
 
     #[test]
@@ -366,7 +345,7 @@ mod tests {
             let params = GetProductParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "test-user".to_owned(),
-                product_id: product_id.to_owned(),
+                product_id: ProductId::new(product_id).unwrap(),
                 context: ConsumerContext {
                     country_code: "FR".to_owned(),
                     zip: "75001".to_owned(),
@@ -376,7 +355,7 @@ mod tests {
                 },
             };
 
-            assert_eq!(params.product_id, product_id);
+            assert_eq!(params.product_id.as_str(), product_id);
         }
     }
 
@@ -389,7 +368,7 @@ mod tests {
             "per_page": 25
         }"#;
 
-        let response: ProductCatalogResponse = serde_json::from_str(json).unwrap();
+        let response: ProductCatalog = serde_json::from_str(json).unwrap();
         assert_eq!(response.products.len(), 0);
         assert_eq!(response.total, 150);
         assert_eq!(response.page, 3);
@@ -416,7 +395,7 @@ mod tests {
             "per_page": 20
         }"#;
 
-        let response: ProductCatalogResponse = serde_json::from_str(json).unwrap();
+        let response: ProductCatalog = serde_json::from_str(json).unwrap();
         assert_eq!(response.products.len(), 1);
         assert_eq!(response.products[0].id, "prod-1");
     }
@@ -454,7 +433,7 @@ mod tests {
             let params = GetProductParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                product_id: "prod-test".to_owned(),
+                product_id: ProductId::new("prod-test").unwrap(),
                 context: ConsumerContext {
                     country_code: "US".to_owned(),
                     zip: zip.to_owned(),
@@ -513,7 +492,7 @@ mod tests {
             let params = GetProductParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                product_id: "prod-test".to_owned(),
+                product_id: ProductId::new("prod-test").unwrap(),
                 context: ConsumerContext {
                     country_code: "US".to_owned(),
                     zip: "12345".to_owned(),

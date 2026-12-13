@@ -231,6 +231,7 @@ where
 /// - HTTP timeouts
 /// - Connection failures
 /// - Requests dropped before a response arrived
+/// - Response bodies cut short or not decodable
 /// - Server errors (5xx status codes), including [`BridgeError::MerchantStatus`]
 ///
 /// # Non-Retryable Errors
@@ -249,10 +250,12 @@ where
 pub fn is_retryable(error: &BridgeError) -> bool {
     match error {
         BridgeError::HttpError(e) => {
-            // Retry on timeouts, connection errors, dropped requests or server errors
+            // Retry on timeouts, connection errors, dropped requests, cut bodies or server errors
             e.is_timeout()
                 || e.is_connect()
                 || e.is_request()
+                || e.is_body()
+                || e.is_decode()
                 || e.status().is_some_and(|s| s.is_server_error())
         }
         // Don't retry validation or crypto errors
@@ -266,9 +269,7 @@ pub fn is_retryable(error: &BridgeError) -> bool {
         // Don't retry merchant protocol errors
         BridgeError::MerchantError(_) => false,
         // Don't retry merchant configuration errors
-        BridgeError::MerchantConfigError(_)
-        | BridgeError::FieldMappingError(_)
-        | BridgeError::TransformationError(_) => false,
+        BridgeError::MerchantConfigError(_) | BridgeError::FieldMappingError(_) => false,
         // Don't retry security errors
         BridgeError::ReplayAttack
         | BridgeError::ReplayCacheSaturated

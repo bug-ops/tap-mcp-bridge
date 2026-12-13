@@ -60,7 +60,7 @@
 //! ```
 
 use std::{
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
     sync::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
@@ -76,6 +76,9 @@ use crate::{
     error::{BridgeError, Result},
     tap::{InteractionType, RequestTarget, TapSigner, signer::TapSignature},
 };
+
+/// Nanoseconds in which a rate of one request per second refills a thousandth of a token.
+const NANOS_PER_MILLITOKEN_AT_UNIT_RATE: u128 = 1_000_000;
 
 /// Configuration for rate limiting.
 ///
@@ -215,6 +218,9 @@ impl RateLimiter {
     /// Unlike [`acquire`](Self::acquire), this method blocks until a token
     /// becomes available rather than returning an error.
     ///
+    /// With a `requests_per_second` of zero the bucket is never refilled, so the
+    /// call does not return once the burst is used up.
+    ///
     /// # Examples
     ///
     /// ```rust
@@ -237,7 +243,11 @@ impl RateLimiter {
             }
 
             // Calculate wait time until next token
-            let wait_duration = Duration::from_secs(1) / self.config.requests_per_second;
+            let Some(wait_duration) =
+                Duration::from_secs(1).checked_div(self.config.requests_per_second)
+            else {
+                return std::future::pending().await;
+            };
             debug!(?wait_duration, "Waiting for token");
             tokio::time::sleep(wait_duration).await;
         }
@@ -251,29 +261,33 @@ impl RateLimiter {
     /// Tokens are added at the configured `requests_per_second` rate,
     /// up to the maximum `burst_size`.
     async fn refill(&self) {
+        let Some(rate) = NonZeroU32::new(self.config.requests_per_second) else {
+            return;
+        };
+        let rate = u128::from(rate.get());
+        let max_tokens = u64::from(self.config.burst_size) * 1000;
+
         let mut last_update = self.last_update.lock().await;
         let now = Instant::now();
-        let elapsed = now.duration_since(*last_update);
+        let earned = now.duration_since(*last_update).as_nanos().saturating_mul(rate)
+            / NANOS_PER_MILLITOKEN_AT_UNIT_RATE;
+        let tokens_to_add = u64::try_from(earned).map_or(max_tokens, |n| n.min(max_tokens));
 
-        // Calculate tokens to add (fractional tokens supported via * 1000)
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "elapsed time is always non-negative and result is bounded by burst_size"
-        )]
-        let tokens_to_add =
-            (elapsed.as_secs_f64() * f64::from(self.config.requests_per_second) * 1000.0) as u64;
+        let previous = self.tokens.update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            current.saturating_add(tokens_to_add).min(max_tokens)
+        });
+
+        if previous.saturating_add(tokens_to_add) >= max_tokens {
+            // A full bucket banks no time.
+            *last_update = now;
+        } else {
+            // Spend only the time the added tokens cost, rounded up, so no fraction is lost.
+            let cost =
+                (u128::from(tokens_to_add) * NANOS_PER_MILLITOKEN_AT_UNIT_RATE).div_ceil(rate);
+            *last_update += Duration::from_nanos_u128(cost);
+        }
 
         if tokens_to_add > 0 {
-            let max_tokens = u64::from(self.config.burst_size) * 1000;
-
-            // Add tokens up to the maximum
-            self.tokens.update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current.saturating_add(tokens_to_add).min(max_tokens)
-            });
-
-            *last_update = now;
-
             debug!(
                 tokens_added = tokens_to_add / 1000,
                 current_tokens = self.tokens.load(Ordering::Acquire) / 1000,
@@ -829,7 +843,7 @@ mod tests {
         assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_rate_limiter_very_high_rate() {
         let config = RateLimitConfig { requests_per_second: 1000, burst_size: 10 };
 
@@ -888,6 +902,52 @@ mod tests {
 
         // Should have one token available
         assert!(limiter.acquire().await.is_ok());
+    }
+
+    /// Calls `acquire` every `interval` for `calls` times and counts the admitted ones.
+    async fn admitted_every(limiter: &RateLimiter, interval: Duration, calls: u32) -> u32 {
+        let mut admitted = 0;
+        for _ in 0..calls {
+            admitted += u32::from(limiter.acquire().await.is_ok());
+            tokio::time::advance(interval).await;
+        }
+        admitted
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_rate_limiter_keeps_the_fraction_of_each_refill() {
+        // 3 req/s has no whole-nanosecond cost per millitoken, 1.9 millitokens accrue per call.
+        let limiter = RateLimiter::new(RateLimitConfig { requests_per_second: 3, burst_size: 1 });
+
+        let admitted = admitted_every(&limiter, Duration::from_micros(633), 16_000).await;
+
+        // 10.128 simulated seconds: the burst token plus floor(3 * 10.127367) = 30 refilled ones.
+        assert_eq!(admitted, 31);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_rate_limiter_banks_no_time_while_full() {
+        let limiter = RateLimiter::new(RateLimitConfig { requests_per_second: 1, burst_size: 1 });
+
+        // Less than a millitoken of idle time on a full bucket must not count after the burst.
+        tokio::time::advance(Duration::from_micros(900)).await;
+        assert!(limiter.acquire().await.is_ok());
+        tokio::time::advance(Duration::from_micros(999_500)).await;
+
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_rate_limiter_with_zero_rate_never_refills() {
+        let limiter = RateLimiter::new(RateLimitConfig { requests_per_second: 0, burst_size: 1 });
+
+        assert!(limiter.acquire().await.is_ok());
+        tokio::time::advance(Duration::from_secs(3600)).await;
+
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
+        let waited =
+            tokio::time::timeout(Duration::from_secs(60), limiter.acquire_blocking()).await;
+        assert!(waited.is_err(), "no token can ever arrive");
     }
 
     #[tokio::test]

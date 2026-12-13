@@ -61,6 +61,8 @@ Add the server to your client configuration. The file location and format depend
 }
 ```
 
+The server takes one optional argument, `--print-jwks`, which prints your public JWKS and exits (see [Signing Key](../README.md#signing-key)). It refuses to start with any other argument.
+
 `TAP_SIGNING_KEY` holds the key itself, never a file path or PEM text. The [README](../README.md#signing-key) describes all environment variables, the RSA-PSS option and [merchant credentials](../README.md#merchant-credentials).
 
 Merchants verify your signatures with the public key published in your agent directory, so use a persistent key there, not the throwaway one from the quick check.
@@ -75,7 +77,7 @@ All tools except `verify_agent_identity` require these:
 
 | Argument | Rules |
 |----------|-------|
-| `merchant_url` | HTTPS base URL of the merchant. The tool appends its own path |
+| `merchant_url` | HTTPS base URL of the merchant, without a query or the configured `api_prefix`. The tool appends the path |
 | `consumer_id` | 1 to 64 characters: letters, digits, `-` and `_` |
 
 Tools marked "Context" below also require the consumer context, which the server signs into an ACRO:
@@ -105,7 +107,15 @@ Tools marked "Context" below also require the consumer context, which the server
 | `checkout_with_tap` | Yes | `intent` | `POST /checkout` |
 | `verify_agent_identity` | No | takes no arguments | none |
 
-`page` defaults to 1 and `per_page` to 20. IDs that become part of the URL path follow the same character rules as `consumer_id`: `product_id` in `get_product`, `item_id` in `update_cart_item` and `remove_from_cart`, and `order_id` in `get_order`.
+The table shows default paths and names. A [merchant configuration file](../README.md#merchant-configuration-toml) can change the paths, add a prefix, rename fields and select offset or cursor pagination.
+
+`page` defaults to 1 and `per_page` to 20.
+
+`cart_id`, `product_id`, `variant_id`, `order_id` and `item_id` follow the same character rules as `consumer_id` in every tool that takes them. An invalid ID is rejected before a request is sent:
+
+```json
+{ "content": [{ "type": "text", "text": "failed to deserialize parameters: Invalid input: order_id must contain only alphanumeric characters, hyphens, and underscores" }], "isError": true }
+```
 
 The server adds `consumer_id` to every merchant request as a query parameter. Other values travel as follows:
 
@@ -196,7 +206,7 @@ Arguments of `create_order`:
 
 A call fails in one of two forms.
 
-Arguments that do not match the schema produce a tool result with `isError: true`:
+Arguments that do not match the schema, including invalid IDs, produce a tool result with `isError: true`:
 
 ```json
 { "content": [{ "type": "text", "text": "failed to deserialize parameters: missing field `country_code`" }], "isError": true }
@@ -231,7 +241,7 @@ To try the tools against a mock merchant on your machine, set `TAP_ALLOW_LOOPBAC
 
 ## Using the Library Instead
 
-To build your own server or agent, call the functions in `tap_mcp_bridge::mcp` directly. They take a `TapSigner`, a merchant and a parameter struct. The library also has subscription functions that the server does not expose as tools. See the [API documentation](https://docs.rs/tap-mcp-bridge).
+To build your own server or agent, call the functions in `tap_mcp_bridge::mcp` directly. They take a `TapSigner`, a merchant and a parameter struct. The library also has [subscription functions](../README.md#subscriptions) that the server does not expose as tools. See the [API documentation](https://docs.rs/tap-mcp-bridge).
 
 ## References
 

@@ -144,7 +144,7 @@ impl AgentSigningKey {
     /// # Errors
     ///
     /// Returns [`BridgeError::CryptoError`] if `der` is not an unencrypted PKCS#8 RSA private key
-    /// of 2048 to 8192 bits.
+    /// of 2048 to 8192 bits, or has bytes before or after that one structure.
     ///
     /// # Examples
     ///
@@ -161,6 +161,12 @@ impl AgentSigningKey {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn rsa_pss_from_pkcs8_der(der: &[u8]) -> Result<Self> {
+        // `from_pkcs8` ignores whatever follows the first structure.
+        if !is_one_der_sequence(der) {
+            return Err(BridgeError::CryptoError(
+                "RSA key must be exactly one PKCS#8 DER structure".to_owned(),
+            ));
+        }
         let key = RsaKeyPair::from_pkcs8(der).map_err(|e| {
             BridgeError::CryptoError(format!(
                 "RSA key must be unencrypted PKCS#8 DER of 2048 to 8192 bits: {e}"
@@ -241,6 +247,29 @@ impl AgentSigningKey {
             }
         }
     }
+}
+
+/// Whether `der` is one definite-length DER SEQUENCE with nothing after it.
+fn is_one_der_sequence(der: &[u8]) -> bool {
+    const SEQUENCE: u8 = 0x30;
+    let [SEQUENCE, first, rest @ ..] = der else {
+        return false;
+    };
+    let (length, contents) = match *first {
+        short @ ..=0x7f => (usize::from(short), rest),
+        long @ 0x81..=0x84 => {
+            let Some((digits, contents)) = rest.split_at_checked(usize::from(long & 0x7f)) else {
+                return false;
+            };
+            let length = digits.iter().fold(0_u64, |acc, &digit| acc << 8 | u64::from(digit));
+            let Ok(length) = usize::try_from(length) else {
+                return false;
+            };
+            (length, contents)
+        }
+        _ => return false,
+    };
+    contents.len() == length
 }
 
 impl From<SigningKey> for AgentSigningKey {

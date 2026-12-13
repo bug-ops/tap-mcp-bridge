@@ -7,7 +7,10 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::error::Result;
+use crate::error::{BridgeError, Result};
+
+/// Longest identifier accepted.
+const MAX_ID_LENGTH: usize = 64;
 
 mod sealed {
     pub trait Sealed {}
@@ -82,12 +85,14 @@ impl<K: IdKind> ResourceId<K> {
     ///
     /// # Errors
     ///
-    /// Returns [`BridgeError::InvalidInput`](crate::BridgeError::InvalidInput) naming
-    /// [`IdKind::FIELD`], and not the value, if `value` breaks the rule of this type.
+    /// Returns [`BridgeError::InvalidInput`] naming [`IdKind::FIELD`], and not the value, if
+    /// `value` is empty, longer than 64 bytes or holds anything but ASCII letters, digits, `-`
+    /// and `_`. Such an id is unambiguous as one path segment, so the path that is signed is the
+    /// path that is sent.
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use tap_mcp_bridge::mcp::ids::CartId;
     ///
     /// # fn main() -> tap_mcp_bridge::Result<()> {
@@ -97,10 +102,18 @@ impl<K: IdKind> ResourceId<K> {
     /// # Ok(())
     /// # }
     /// ```
-    #[expect(clippy::todo, reason = "signature stub for #395")]
     pub fn new<S: Into<String>>(value: S) -> Result<Self> {
-        drop(value.into());
-        todo!("#395")
+        let value = value.into();
+        let rule = if value.is_empty() {
+            "cannot be empty"
+        } else if value.len() > MAX_ID_LENGTH {
+            "must be 64 characters or less"
+        } else if !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            "must contain only alphanumeric characters, hyphens, and underscores"
+        } else {
+            return Ok(Self(value, PhantomData));
+        };
+        Err(BridgeError::InvalidInput(format!("{} {rule}", K::FIELD)))
     }
 
     /// Returns the identifier.
@@ -111,7 +124,7 @@ impl<K: IdKind> ResourceId<K> {
 }
 
 impl<K: IdKind> TryFrom<String> for ResourceId<K> {
-    type Error = crate::error::BridgeError;
+    type Error = BridgeError;
 
     fn try_from(value: String) -> Result<Self> {
         Self::new(value)
@@ -127,5 +140,40 @@ impl<K: IdKind> fmt::Display for ResourceId<K> {
 impl<K: IdKind> Serialize for ResourceId<K> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    #[test]
+    fn test_id_accepts_the_allowlist_up_to_64_bytes() {
+        for id in ["item-123", "ABC123_abc-def", &"a".repeat(64)] {
+            assert_eq!(ItemId::new(id).unwrap().as_str(), id);
+        }
+    }
+
+    #[test]
+    fn test_id_refuses_traversal_separators_and_length() {
+        let too_long = "a".repeat(65);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../../admin",
+            "foo/bar",
+            "foo?x=1",
+            "foo#frag",
+            "foo bar",
+            "foo%2Fbar",
+            "foo\nbar",
+            "foo\0bar",
+            &too_long,
+        ] {
+            assert_matches!(OrderId::new(bad), Err(BridgeError::InvalidInput(_)), "{bad:?}");
+        }
     }
 }

@@ -10,13 +10,13 @@ use crate::{
     error::Result,
     mcp::{
         context::ConsumerContext,
-        http::{
-            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted, parse_response,
-        },
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request},
+        ids::{CartId, ItemId, ProductId, VariantId},
+        merchant_io,
         models::CartState,
     },
     merchant::MerchantApi,
+    security::redact_consumer_id,
     tap::{InteractionType, TapSigner},
 };
 
@@ -28,11 +28,11 @@ pub struct AddToCartParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Cart ID (None creates new cart).
-    pub cart_id: Option<String>,
+    pub cart_id: Option<CartId>,
     /// Product ID to add.
-    pub product_id: String,
+    pub product_id: ProductId,
     /// Product variant ID (optional).
-    pub variant_id: Option<String>,
+    pub variant_id: Option<VariantId>,
     /// Quantity to add.
     pub quantity: u32,
 }
@@ -45,7 +45,7 @@ pub struct GetCartParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Cart ID.
-    pub cart_id: String,
+    pub cart_id: CartId,
 
     /// ACRO contextual data.
     #[serde(flatten)]
@@ -60,9 +60,9 @@ pub struct UpdateCartItemParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Cart ID.
-    pub cart_id: String,
+    pub cart_id: CartId,
     /// Cart item ID.
-    pub item_id: String,
+    pub item_id: ItemId,
     /// New quantity.
     pub quantity: u32,
 }
@@ -75,9 +75,9 @@ pub struct RemoveFromCartParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Cart ID.
-    pub cart_id: String,
+    pub cart_id: CartId,
     /// Cart item ID to remove.
-    pub item_id: String,
+    pub item_id: ItemId,
     /// Consumer context sent in the ACRO.
     #[serde(flatten)]
     pub context: ConsumerContext,
@@ -87,10 +87,10 @@ pub struct RemoveFromCartParams {
 #[derive(Debug, Serialize, Deserialize)]
 struct AddToCartRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
-    cart_id: Option<String>,
-    product_id: String,
+    cart_id: Option<CartId>,
+    product_id: ProductId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    variant_id: Option<String>,
+    variant_id: Option<VariantId>,
     quantity: u32,
 }
 
@@ -105,7 +105,7 @@ struct UpdateCartItemRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn add_to_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -120,7 +120,11 @@ pub async fn add_to_cart<M: MerchantApi>(
         quantity: params.quantity,
     };
 
-    let path = build_url_with_query("/cart/add", &[("consumer_id", &params.consumer_id)])?;
+    let mapper = merchant.field_mapper();
+    let path =
+        merchant_io::query_path(mapper, &merchant.endpoint_resolver().add_to_cart_endpoint(), &[
+            ("consumer_id", &params.consumer_id),
+        ])?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -128,14 +132,12 @@ pub async fn add_to_cart<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let cart: CartState = parse_accepted(&response)?;
-
-    Ok(cart)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_cart(raw))
 }
 
 /// Retrieves current cart state with TAP authentication.
@@ -143,7 +145,7 @@ pub async fn add_to_cart<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id))]
 pub async fn get_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -151,10 +153,12 @@ pub async fn get_cart<M: MerchantApi>(
 ) -> Result<CartState> {
     info!("fetching cart state");
 
-    let path = build_url_with_query("/cart", &[
-        ("cart_id", &params.cart_id),
-        ("consumer_id", &params.consumer_id),
-    ])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().cart_endpoint(&params.cart_id),
+        &[("cart_id", params.cart_id.as_str()), ("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -167,9 +171,7 @@ pub async fn get_cart<M: MerchantApi>(
     })
     .await?;
 
-    let cart: CartState = parse_response(&response, "cart state")?;
-
-    Ok(cart)
+    merchant.to_standard_cart(merchant_io::read(mapper, &response, "cart state")?)
 }
 
 /// Updates cart item quantity with TAP authentication.
@@ -177,7 +179,7 @@ pub async fn get_cart<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
 pub async fn update_cart_item<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -185,14 +187,14 @@ pub async fn update_cart_item<M: MerchantApi>(
 ) -> Result<CartState> {
     info!("updating cart item");
 
-    crate::mcp::tools::validate_path_id(&params.item_id, "item_id")?;
-
     let request_body = UpdateCartItemRequest { quantity: params.quantity };
 
-    let path = build_url_with_query(&format!("/cart/items/{}", params.item_id), &[
-        ("cart_id", &params.cart_id),
-        ("consumer_id", &params.consumer_id),
-    ])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().update_cart_item_endpoint(&params.item_id),
+        &[("cart_id", params.cart_id.as_str()), ("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -200,14 +202,12 @@ pub async fn update_cart_item<M: MerchantApi>(
         method: HttpMethod::Put,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let cart: CartState = parse_accepted(&response)?;
-
-    Ok(cart)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_cart(raw))
 }
 
 /// Removes item from cart with TAP authentication.
@@ -215,7 +215,7 @@ pub async fn update_cart_item<M: MerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, cart_id = %params.cart_id, item_id = %params.item_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), cart_id = %params.cart_id, item_id = %params.item_id))]
 pub async fn remove_from_cart<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -223,12 +223,12 @@ pub async fn remove_from_cart<M: MerchantApi>(
 ) -> Result<CartState> {
     info!("removing item from cart");
 
-    crate::mcp::tools::validate_path_id(&params.item_id, "item_id")?;
-
-    let path = build_url_with_query(&format!("/cart/items/{}", params.item_id), &[
-        ("cart_id", &params.cart_id),
-        ("consumer_id", &params.consumer_id),
-    ])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().remove_cart_item_endpoint(&params.item_id),
+        &[("cart_id", params.cart_id.as_str()), ("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -241,9 +241,7 @@ pub async fn remove_from_cart<M: MerchantApi>(
     })
     .await?;
 
-    let cart: CartState = parse_accepted(&response)?;
-
-    Ok(cart)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_cart(raw))
 }
 
 #[cfg(test)]
@@ -255,13 +253,13 @@ mod tests {
         let params = AddToCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            cart_id: Some("cart-456".to_owned()),
-            product_id: "prod-789".to_owned(),
+            cart_id: Some(CartId::new("cart-456").unwrap()),
+            product_id: ProductId::new("prod-789").unwrap(),
             variant_id: None,
             quantity: 2,
         };
 
-        assert_eq!(params.product_id, "prod-789");
+        assert_eq!(params.product_id.as_str(), "prod-789");
         assert_eq!(params.quantity, 2);
     }
 
@@ -271,8 +269,8 @@ mod tests {
             merchant_url: "https://shop.example.com".to_owned(),
             consumer_id: "new-user".to_owned(),
             cart_id: None,
-            product_id: "prod-abc".to_owned(),
-            variant_id: Some("var-small".to_owned()),
+            product_id: ProductId::new("prod-abc").unwrap(),
+            variant_id: Some(VariantId::new("var-small").unwrap()),
             quantity: 1,
         };
 
@@ -288,8 +286,8 @@ mod tests {
             let params = AddToCartParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                cart_id: Some("cart-test".to_owned()),
-                product_id: "prod-test".to_owned(),
+                cart_id: Some(CartId::new("cart-test").unwrap()),
+                product_id: ProductId::new("prod-test").unwrap(),
                 variant_id: None,
                 quantity: qty,
             };
@@ -303,7 +301,7 @@ mod tests {
         let params = GetCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            cart_id: "cart-abc".to_owned(),
+            cart_id: CartId::new("cart-abc").unwrap(),
             context: ConsumerContext {
                 country_code: "GB".to_owned(),
                 zip: "SW1A1AA".to_owned(),
@@ -313,7 +311,7 @@ mod tests {
             },
         };
 
-        assert_eq!(params.cart_id, "cart-abc");
+        assert_eq!(params.cart_id.as_str(), "cart-abc");
         assert_eq!(params.context.country_code, "GB");
     }
 
@@ -322,12 +320,12 @@ mod tests {
         let params = UpdateCartItemParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-456".to_owned(),
-            cart_id: "cart-789".to_owned(),
-            item_id: "item-xyz".to_owned(),
+            cart_id: CartId::new("cart-789").unwrap(),
+            item_id: ItemId::new("item-xyz").unwrap(),
             quantity: 5,
         };
 
-        assert_eq!(params.item_id, "item-xyz");
+        assert_eq!(params.item_id.as_str(), "item-xyz");
         assert_eq!(params.quantity, 5);
     }
 
@@ -336,8 +334,8 @@ mod tests {
         let params = UpdateCartItemParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            cart_id: "cart-test".to_owned(),
-            item_id: "item-test".to_owned(),
+            cart_id: CartId::new("cart-test").unwrap(),
+            item_id: ItemId::new("item-test").unwrap(),
             quantity: 0,
         };
 
@@ -349,8 +347,8 @@ mod tests {
         let params = RemoveFromCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-999".to_owned(),
-            cart_id: "cart-remove".to_owned(),
-            item_id: "item-remove".to_owned(),
+            cart_id: CartId::new("cart-remove").unwrap(),
+            item_id: ItemId::new("item-remove").unwrap(),
             context: ConsumerContext {
                 country_code: "DE".to_owned(),
                 zip: "10115".to_owned(),
@@ -360,15 +358,15 @@ mod tests {
             },
         };
 
-        assert_eq!(params.item_id, "item-remove");
+        assert_eq!(params.item_id.as_str(), "item-remove");
     }
 
     #[test]
     fn test_add_to_cart_request_serialization() {
         let request = AddToCartRequest {
-            cart_id: Some("cart-123".to_owned()),
-            product_id: "prod-456".to_owned(),
-            variant_id: Some("var-large".to_owned()),
+            cart_id: Some(CartId::new("cart-123").unwrap()),
+            product_id: ProductId::new("prod-456").unwrap(),
+            variant_id: Some(VariantId::new("var-large").unwrap()),
             quantity: 3,
         };
 
@@ -383,7 +381,7 @@ mod tests {
     fn test_add_to_cart_request_no_cart_id() {
         let request = AddToCartRequest {
             cart_id: None,
-            product_id: "prod-new".to_owned(),
+            product_id: ProductId::new("prod-new").unwrap(),
             variant_id: None,
             quantity: 1,
         };
@@ -410,16 +408,16 @@ mod tests {
     #[test]
     fn test_add_to_cart_request_with_variant() {
         let request = AddToCartRequest {
-            cart_id: Some("cart-variant".to_owned()),
-            product_id: "prod-shirt".to_owned(),
-            variant_id: Some("var-xl-red".to_owned()),
+            cart_id: Some(CartId::new("cart-variant").unwrap()),
+            product_id: ProductId::new("prod-shirt").unwrap(),
+            variant_id: Some(VariantId::new("var-xl-red").unwrap()),
             quantity: 2,
         };
 
         let json = serde_json::to_string(&request).unwrap();
         let parsed: AddToCartRequest = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.product_id, "prod-shirt");
-        assert_eq!(parsed.variant_id.as_ref().unwrap(), "var-xl-red");
+        assert_eq!(parsed.product_id.as_str(), "prod-shirt");
+        assert_eq!(parsed.variant_id.as_ref().unwrap().as_str(), "var-xl-red");
     }
 
     #[test]
@@ -431,7 +429,7 @@ mod tests {
             let params = GetCartParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                cart_id: cart_id.to_owned(),
+                cart_id: CartId::new(cart_id).unwrap(),
                 context: ConsumerContext {
                     country_code: "US".to_owned(),
                     zip: "12345".to_owned(),
@@ -441,7 +439,7 @@ mod tests {
                 },
             };
 
-            assert_eq!(params.cart_id, cart_id);
+            assert_eq!(params.cart_id.as_str(), cart_id);
         }
     }
 
@@ -454,8 +452,8 @@ mod tests {
             let params = RemoveFromCartParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                cart_id: "cart-test".to_owned(),
-                item_id: item_id.to_owned(),
+                cart_id: CartId::new("cart-test").unwrap(),
+                item_id: ItemId::new(item_id).unwrap(),
                 context: ConsumerContext {
                     country_code: "US".to_owned(),
                     zip: "12345".to_owned(),
@@ -465,7 +463,7 @@ mod tests {
                 },
             };
 
-            assert_eq!(params.item_id, item_id);
+            assert_eq!(params.item_id.as_str(), item_id);
         }
     }
 
@@ -474,8 +472,8 @@ mod tests {
         let params_without = AddToCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            cart_id: Some("cart-test".to_owned()),
-            product_id: "prod-test".to_owned(),
+            cart_id: Some(CartId::new("cart-test").unwrap()),
+            product_id: ProductId::new("prod-test").unwrap(),
             variant_id: None,
             quantity: 1,
         };
@@ -483,9 +481,9 @@ mod tests {
         let params_with = AddToCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            cart_id: Some("cart-test".to_owned()),
-            product_id: "prod-test".to_owned(),
-            variant_id: Some("var-test".to_owned()),
+            cart_id: Some(CartId::new("cart-test").unwrap()),
+            product_id: ProductId::new("prod-test").unwrap(),
+            variant_id: Some(VariantId::new("var-test").unwrap()),
             quantity: 1,
         };
 
@@ -500,8 +498,8 @@ mod tests {
         let add_params = AddToCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            cart_id: Some(cart_id.to_owned()),
-            product_id: "prod-1".to_owned(),
+            cart_id: Some(CartId::new(cart_id).unwrap()),
+            product_id: ProductId::new("prod-1").unwrap(),
             variant_id: None,
             quantity: 1,
         };
@@ -509,7 +507,7 @@ mod tests {
         let get_params = GetCartParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-test".to_owned(),
-            cart_id: cart_id.to_owned(),
+            cart_id: CartId::new(cart_id).unwrap(),
             context: ConsumerContext {
                 country_code: "US".to_owned(),
                 zip: "12345".to_owned(),

@@ -296,12 +296,6 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
             eprintln!("   → Fix: Ensure mappings match actual API fields");
         }
 
-        Err(BridgeError::TransformationError(msg)) => {
-            eprintln!("   ✗ Response transformation error: {msg}");
-            eprintln!("   → Fix: Check merchant response format");
-            eprintln!("   → Fix: Verify custom transformers are correct");
-        }
-
         Err(BridgeError::TransportError(msg)) => {
             eprintln!("   ✗ Transport error: {msg}");
             eprintln!("   → Fix: Check transport configuration");

@@ -54,37 +54,34 @@ fn validate_url(url: &Url) -> Result<()> {
     Ok(())
 }
 
-/// Sanitizes path to prevent path traversal attacks.
-///
-/// Rejects paths containing directory traversal sequences.
-fn sanitize_path(path: &str) -> Result<&str> {
-    if path.contains("..") || path.contains("//") {
-        return Err(BridgeError::TransportError(
-            "Invalid path: traversal sequences not allowed".to_owned(),
-        ));
-    }
-    if !path.is_empty() && !path.starts_with('/') {
-        return Err(BridgeError::TransportError("Path must start with '/'".to_owned()));
-    }
-    Ok(path)
+/// The part of `path_and_query` before the query or fragment.
+pub(crate) fn path_only(path_and_query: &str) -> &str {
+    let end = path_and_query.find(['?', '#']).unwrap_or(path_and_query.len());
+    path_and_query.split_at(end).0
 }
 
-/// Rejects a request path that URL parsing would rewrite to a different one.
+/// Rejects a request path that is relative, has an empty segment, or that URL parsing would
+/// rewrite to a different one.
 ///
+/// A non-empty path must start with `/` and must not contain `//`; a trailing `/` is allowed.
 /// The URL parser treats `.` and `..` segments, including their `%2e` spellings in any case, as
 /// navigation, reads `\` as `/`, and drops tabs and newlines anywhere and spaces at the end. Any
 /// of these would send the request outside the path the caller composed, for example above the
-/// base path of the merchant. Only the path is inspected: a query is never rewritten that way.
+/// base path of the merchant. Only the path is inspected: query values are not restricted.
 ///
-/// Caller validation of id fields ([`validate_path_id`](crate::mcp::tools::validate_path_id)) is
-/// the primary defense; this guards code paths that bypass it.
+/// The typed ids of [`mcp::ids`](crate::mcp::ids) are the primary defense; this guards code
+/// paths that bypass them.
 ///
 /// # Errors
 ///
 /// Returns [`BridgeError::InvalidInput`] for such a path.
 pub(crate) fn reject_path_traversal(path_and_query: &str) -> Result<()> {
-    let end = path_and_query.find(['?', '#']).unwrap_or(path_and_query.len());
-    let (path, _) = path_and_query.split_at(end);
+    let path = path_only(path_and_query);
+    if !path.is_empty() && (!path.starts_with('/') || path.contains("//")) {
+        return Err(BridgeError::InvalidInput(format!(
+            "request path must start with '/' and have no empty segment: {path:?}"
+        )));
+    }
     let is_dot_segment = |segment: &str| {
         let decoded = segment.trim_end_matches(' ').to_ascii_lowercase().replace("%2e", ".");
         decoded == "." || decoded == ".."
@@ -256,7 +253,7 @@ impl HttpTransport {
             HttpVersion::Auto => builder,
         };
 
-        let client = builder.build().map_err(BridgeError::HttpError)?;
+        let client = builder.build()?;
 
         Ok(Self { client, http_version: config.http_version })
     }
@@ -265,9 +262,9 @@ impl HttpTransport {
     #[instrument(
         skip(self, signer, ctx, body),
         fields(
-            method,
+            method = method.as_str(),
             base_url = ctx.base_url,
-            path = ctx.path,
+            path = path_only(ctx.path),
             interaction_type = ?ctx.interaction_type
         )
     )]
@@ -296,15 +293,12 @@ impl HttpTransport {
         // Security: Validate URL scheme and host
         validate_url(&base)?;
 
-        // Security: Sanitize path to prevent traversal attacks
-        let path = sanitize_path(ctx.path)?;
-
         // Security: Validate custom headers for CRLF injection
         for (key, value) in &ctx.headers {
             validate_header(key, value)?;
         }
 
-        let url = request_url(&base, path)?;
+        let url = request_url(&base, ctx.path)?;
         let target = RequestTarget::try_from(&url)?;
         let signature =
             signer.sign_request(method.as_str(), &target, body, ctx.interaction_type)?;
@@ -455,11 +449,11 @@ mod tests {
     fn test_request_url_joins_with_one_slash() {
         let cases = [
             ("https://m.example", "/checkout", "https://m.example/checkout"),
-            ("https://m.example/", "checkout", "https://m.example/checkout"),
+            ("https://m.example/", "/checkout", "https://m.example/checkout"),
             ("https://m.example/api/v1", "/checkout", "https://m.example/api/v1/checkout"),
             (
                 "https://m.example/api/v1/",
-                "//checkout?a=b",
+                "/checkout?a=b",
                 "https://m.example/api/v1/checkout?a=b",
             ),
         ];
@@ -488,6 +482,9 @@ mod tests {
             "\\..\\x",
             "/a\\b",
             "/..#f",
+            "checkout",
+            "//checkout",
+            "/a//b",
         ];
         for path in paths {
             let result = request_url(&base, path);
@@ -742,7 +739,7 @@ mod tests {
         let result = transport.get(&signer, ctx).await;
         // Now rejects paths without leading slash
         assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidInput(_));
     }
 
     #[tokio::test]
@@ -835,41 +832,19 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_path_valid() {
-        assert!(sanitize_path("/api/users").is_ok());
-        assert!(sanitize_path("/").is_ok());
-        assert!(sanitize_path("").is_ok());
-        assert!(sanitize_path("/api/v1/users/123").is_ok());
-    }
-
-    #[test]
-    fn test_sanitize_path_traversal_blocked() {
-        let result = sanitize_path("/../etc/passwd");
-        assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
-
-        let result = sanitize_path("/api/../config");
-        assert!(result.is_err());
-
-        // URL-encoded dots (%2e%2e) are allowed since they're different strings
-        // Note: webserver should decode before filesystem access
-        assert!(sanitize_path("/api/%2e%2e/etc").is_ok());
-
-        let result = sanitize_path("/api//secret");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_sanitize_path_leading_slash_required() {
-        let result = sanitize_path("api/users");
-        assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
-    }
-
-    #[test]
     fn test_validate_header_valid() {
         assert!(validate_header("Content-Type", "application/json").is_ok());
         assert!(validate_header("X-Custom", "some-value").is_ok());
+    }
+
+    #[test]
+    fn test_validate_header_rejects_each_control_character_alone() {
+        for bad in ["a\rb", "a\nb", "a\0b"] {
+            for (name, value) in [(bad, "value"), ("X-Custom", bad)] {
+                let result = validate_header(name, value);
+                assert_matches!(result, Err(BridgeError::TransportError(_)), "{name:?} {value:?}");
+            }
+        }
     }
 
     #[test]
@@ -946,7 +921,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidInput(_));
     }
 
     #[tokio::test]
@@ -1028,6 +1003,9 @@ mod tests {
         assert!(reject_path_traversal("/orders/xyz?consumer_id=user-1").is_ok());
         assert!(reject_path_traversal("/subscriptions/sub_1/cancel").is_ok());
         assert!(reject_path_traversal("/").is_ok());
+        assert!(reject_path_traversal("/cart/").is_ok());
+        assert!(reject_path_traversal("").is_ok());
+        assert!(reject_path_traversal("?next=//x").is_ok());
     }
 
     #[test]

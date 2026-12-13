@@ -10,13 +10,13 @@ use crate::{
     error::Result,
     mcp::{
         context::ConsumerContext,
-        http::{
-            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted, parse_response,
-        },
+        http::{HttpMethod, TapPayload, TapRequest, execute_tap_request},
+        ids::{CartId, OrderId},
+        merchant_io,
         models::{Address, Order},
     },
     merchant::MerchantApi,
+    security::redact_consumer_id,
     tap::{InteractionType, TapSigner},
 };
 
@@ -28,7 +28,7 @@ pub struct CreateOrderParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Cart ID.
-    pub cart_id: String,
+    pub cart_id: CartId,
     /// Shipping address.
     pub shipping_address: Address,
     /// Billing address (None uses shipping address).
@@ -47,7 +47,7 @@ pub struct GetOrderParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Order ID.
-    pub order_id: String,
+    pub order_id: OrderId,
     /// Consumer context sent in the ACRO.
     #[serde(flatten)]
     pub context: ConsumerContext,
@@ -56,7 +56,7 @@ pub struct GetOrderParams {
 /// Request body for creating an order.
 #[derive(Debug, Serialize)]
 struct CreateOrderRequest {
-    cart_id: String,
+    cart_id: CartId,
     shipping_address: Address,
     billing_address: Address,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +78,7 @@ struct CreateOrderRequest {
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
 ///     mcp::{
+///         ids::CartId,
 ///         models::Address,
 ///         orders::{CreateOrderParams, create_order},
 ///     },
@@ -102,7 +103,7 @@ struct CreateOrderRequest {
 /// let params = CreateOrderParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     cart_id: "cart-456".into(),
+///     cart_id: CartId::new("cart-456")?,
 ///     shipping_address,
 ///     billing_address: None,
 ///     delivery_option: Some("standard".into()),
@@ -114,7 +115,7 @@ struct CreateOrderRequest {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = %params.consumer_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn create_order<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -135,7 +136,11 @@ pub async fn create_order<M: MerchantApi>(
         promo_code: params.promo_code,
     };
 
-    let path = build_url_with_query("/orders", &[("consumer_id", &params.consumer_id)])?;
+    let mapper = merchant.field_mapper();
+    let path =
+        merchant_io::query_path(mapper, &merchant.endpoint_resolver().create_order_endpoint(), &[
+            ("consumer_id", &params.consumer_id),
+        ])?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -143,14 +148,12 @@ pub async fn create_order<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::json(&request_body)?,
+        payload: merchant_io::json_payload(mapper, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let order: Order = parse_accepted(&response)?;
-
-    Ok(order)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_order(raw))
 }
 
 /// Retrieves order details with TAP authentication.
@@ -167,6 +170,7 @@ pub async fn create_order<M: MerchantApi>(
 /// use tap_mcp_bridge::{
 ///     mcp::{
 ///         context::ConsumerContext,
+///         ids::OrderId,
 ///         orders::{GetOrderParams, get_order},
 ///     },
 ///     tap::TapSigner,
@@ -180,7 +184,7 @@ pub async fn create_order<M: MerchantApi>(
 /// let params = GetOrderParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     order_id: "order-789".into(),
+///     order_id: OrderId::new("order-789")?,
 ///     context: ConsumerContext {
 ///         country_code: "US".into(),
 ///         zip: "94025".into(),
@@ -195,7 +199,7 @@ pub async fn create_order<M: MerchantApi>(
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn get_order<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -203,12 +207,12 @@ pub async fn get_order<M: MerchantApi>(
 ) -> Result<Order> {
     info!("fetching order details");
 
-    crate::mcp::tools::validate_path_id(&params.order_id, "order_id")?;
-
-    let path = build_url_with_query(&format!("/orders/{}", params.order_id), &[(
-        "consumer_id",
-        &params.consumer_id,
-    )])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().order_endpoint(&params.order_id),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -221,9 +225,7 @@ pub async fn get_order<M: MerchantApi>(
     })
     .await?;
 
-    let order: Order = parse_response(&response, "order")?;
-
-    Ok(order)
+    merchant.to_standard_order(merchant_io::read(mapper, &response, "order")?)
 }
 
 #[cfg(test)]
@@ -245,14 +247,14 @@ mod tests {
         let params = CreateOrderParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            cart_id: "cart-456".to_owned(),
+            cart_id: CartId::new("cart-456").unwrap(),
             shipping_address: address,
             billing_address: None,
             delivery_option: Some("express".to_owned()),
             promo_code: None,
         };
 
-        assert_eq!(params.cart_id, "cart-456");
+        assert_eq!(params.cart_id.as_str(), "cart-456");
         assert_eq!(params.delivery_option.as_ref().unwrap(), "express");
     }
 
@@ -281,7 +283,7 @@ mod tests {
         let params = CreateOrderParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-456".to_owned(),
-            cart_id: "cart-789".to_owned(),
+            cart_id: CartId::new("cart-789").unwrap(),
             shipping_address: shipping,
             billing_address: Some(billing),
             delivery_option: Some("standard".to_owned()),
@@ -307,7 +309,7 @@ mod tests {
         let params = CreateOrderParams {
             merchant_url: "https://shop.example.com".to_owned(),
             consumer_id: "user-999".to_owned(),
-            cart_id: "cart-abc".to_owned(),
+            cart_id: CartId::new("cart-abc").unwrap(),
             shipping_address: address,
             billing_address: None,
             delivery_option: None,
@@ -324,7 +326,7 @@ mod tests {
         let params = GetOrderParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            order_id: "order-456".to_owned(),
+            order_id: OrderId::new("order-456").unwrap(),
             context: ConsumerContext {
                 country_code: "GB".to_owned(),
                 zip: "SW1A1AA".to_owned(),
@@ -334,7 +336,7 @@ mod tests {
             },
         };
 
-        assert_eq!(params.order_id, "order-456");
+        assert_eq!(params.order_id.as_str(), "order-456");
     }
 
     #[test]
@@ -360,7 +362,7 @@ mod tests {
         };
 
         let request = CreateOrderRequest {
-            cart_id: "cart-test".to_owned(),
+            cart_id: CartId::new("cart-test").unwrap(),
             shipping_address: shipping,
             billing_address: billing,
             delivery_option: Some("overnight".to_owned()),
@@ -386,7 +388,7 @@ mod tests {
         };
 
         let request = CreateOrderRequest {
-            cart_id: "cart-minimal".to_owned(),
+            cart_id: CartId::new("cart-minimal").unwrap(),
             shipping_address: address.clone(),
             billing_address: address,
             delivery_option: None,
@@ -416,7 +418,7 @@ mod tests {
             let params = CreateOrderParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                cart_id: "cart-test".to_owned(),
+                cart_id: CartId::new("cart-test").unwrap(),
                 shipping_address: address,
                 billing_address: None,
                 delivery_option: Some(option.to_owned()),
@@ -445,7 +447,7 @@ mod tests {
             let params = CreateOrderParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                cart_id: "cart-test".to_owned(),
+                cart_id: CartId::new("cart-test").unwrap(),
                 shipping_address: address,
                 billing_address: None,
                 delivery_option: None,
@@ -470,7 +472,7 @@ mod tests {
             let params = GetOrderParams {
                 merchant_url: "https://merchant.com".to_owned(),
                 consumer_id: "user-test".to_owned(),
-                order_id: order_id.to_owned(),
+                order_id: OrderId::new(order_id).unwrap(),
                 context: ConsumerContext {
                     country_code: "US".to_owned(),
                     zip: "12345".to_owned(),
@@ -480,7 +482,7 @@ mod tests {
                 },
             };
 
-            assert_eq!(params.order_id, order_id);
+            assert_eq!(params.order_id.as_str(), order_id);
         }
     }
 }

@@ -42,14 +42,14 @@ RUN touch tap-mcp-server/src/main.rs tap-mcp-bridge/src/lib.rs && \
     cargo build --release --bin tap-mcp-server
 
 # Runtime stage
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 
 WORKDIR /app
 
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y \
-    ca-certificates \
-    libssl3 \
+# Upgrade pulls security fixes published after the base image was built.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from builder

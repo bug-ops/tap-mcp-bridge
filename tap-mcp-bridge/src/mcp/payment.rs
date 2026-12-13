@@ -13,14 +13,14 @@ use zeroize::Zeroizing;
 use crate::{
     error::{BridgeError, Result},
     mcp::{
-        http::{
-            HttpMethod, TapPayload, TapRequest, build_url_with_query, execute_tap_request,
-            parse_accepted,
-        },
+        http::{HttpMethod, TapRequest, execute_tap_request},
+        ids::OrderId,
+        merchant_io,
         models::PaymentResult,
     },
     merchant::MerchantApi,
-    security::{KeyedRateLimiter, RateLimitConfig},
+    security::{KeyedRateLimiter, RateLimitConfig, redact_consumer_id},
+    serde_object::ObjectOnly,
     tap::{
         InteractionType, TapSigner,
         apc::{BankAccountData, CardData, DigitalWalletData, PaymentMethod, RsaPublicKey},
@@ -35,7 +35,7 @@ pub struct ProcessPaymentParams {
     /// Consumer identifier.
     pub consumer_id: String,
     /// Order ID.
-    pub order_id: String,
+    pub order_id: OrderId,
     /// Payment method.
     pub payment_method: PaymentMethodParams,
     /// Merchant RSA public key (PEM format) for APC encryption.
@@ -109,7 +109,7 @@ enum RawPaymentMethod {
 
 impl<'de> Deserialize<'de> for PaymentMethodParams {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let raw = RawPaymentMethod::deserialize(deserializer).map_err(|_| {
+        let ObjectOnly(raw) = ObjectOnly::deserialize(deserializer).map_err(|_| {
             D::Error::custom(
                 "invalid payment_method: expected an object with a known type and string fields",
             )
@@ -197,7 +197,7 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
 /// Request body for payment processing.
 #[derive(Debug, Serialize, Deserialize)]
 struct ProcessPaymentRequest {
-    order_id: String,
+    order_id: OrderId,
     /// Encrypted APC (JWE format).
     apc: String,
 }
@@ -232,7 +232,10 @@ struct ProcessPaymentRequest {
 /// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
-///     mcp::payment::{PaymentMethodParams, ProcessPaymentParams, process_payment},
+///     mcp::{
+///         ids::OrderId,
+///         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment},
+///     },
 ///     tap::TapSigner,
 /// };
 ///
@@ -262,7 +265,7 @@ struct ProcessPaymentRequest {
 /// let params = ProcessPaymentParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     order_id: "order-789".into(),
+///     order_id: OrderId::new("order-789")?,
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
 /// };
@@ -272,7 +275,7 @@ struct ProcessPaymentRequest {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn process_payment<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -299,7 +302,12 @@ pub async fn process_payment<M: MerchantApi>(
     // Create payment request with encrypted APC
     let request_body = ProcessPaymentRequest { order_id: params.order_id, apc: apc_json };
 
-    let path = build_url_with_query("/checkout", &[("consumer_id", &params.consumer_id)])?;
+    let mapper = merchant.field_mapper();
+    let path = merchant_io::query_path(
+        mapper,
+        &merchant.endpoint_resolver().checkout_endpoint(),
+        &[("consumer_id", &params.consumer_id)],
+    )?;
 
     let response = execute_tap_request(signer, TapRequest {
         merchant_url: &params.merchant_url,
@@ -307,14 +315,12 @@ pub async fn process_payment<M: MerchantApi>(
         method: HttpMethod::Post,
         path: &path,
         interaction_type: InteractionType::Checkout,
-        payload: TapPayload::prepared(nonce, &request_body)?,
+        payload: merchant_io::prepared_payload(mapper, nonce, &request_body)?,
         auth: merchant.auth_config(),
     })
     .await?;
 
-    let payment_result: PaymentResult = parse_accepted(&response)?;
-
-    Ok(payment_result)
+    merchant_io::read_accepted(mapper, &response, |raw| merchant.to_standard_payment(raw))
 }
 
 /// Maximum number of distinct consumers tracked by the payment rate limiter.
@@ -360,7 +366,10 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// # use tap_mcp_bridge::merchant::DefaultMerchant;
 /// use ed25519_dalek::SigningKey;
 /// use tap_mcp_bridge::{
-///     mcp::payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
+///     mcp::{
+///         ids::OrderId,
+///         payment::{PaymentMethodParams, ProcessPaymentParams, process_payment_rate_limited},
+///     },
 ///     tap::TapSigner,
 /// };
 ///
@@ -382,7 +391,7 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// let params = ProcessPaymentParams {
 ///     merchant_url: "https://merchant.com".into(),
 ///     consumer_id: "user-123".into(),
-///     order_id: "order-789".into(),
+///     order_id: OrderId::new("order-789")?,
 ///     payment_method,
 ///     merchant_public_key_pem: merchant_key_pem.into(),
 /// };
@@ -393,7 +402,7 @@ static PAYMENT_RATE_LIMITER: LazyLock<KeyedRateLimiter> = LazyLock::new(|| {
 /// # Ok(())
 /// # }
 /// ```
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, order_id = %params.order_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), order_id = %params.order_id))]
 pub async fn process_payment_rate_limited<M: MerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -531,7 +540,7 @@ mod tests {
         let params = ProcessPaymentParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-123".to_owned(),
-            order_id: "order-456".to_owned(),
+            order_id: OrderId::new("order-456").unwrap(),
             payment_method: PaymentMethodParams::Card {
                 card_number: "4111111111111111".into(),
                 expiry_month: "12".to_owned(),
@@ -542,13 +551,13 @@ mod tests {
             merchant_public_key_pem: "test-key".to_owned(),
         };
 
-        assert_eq!(params.order_id, "order-456");
+        assert_eq!(params.order_id.as_str(), "order-456");
     }
 
     #[test]
     fn test_process_payment_request_serialization() {
         let request = ProcessPaymentRequest {
-            order_id: "order-123".to_owned(),
+            order_id: OrderId::new("order-123").unwrap(),
             apc: "encrypted-apc-data".to_owned(),
         };
 
@@ -561,7 +570,7 @@ mod tests {
     fn test_process_payment_request_deserialization() {
         let json = r#"{"order_id":"order-999","apc":"apc-encrypted-payload"}"#;
         let request: ProcessPaymentRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(request.order_id, "order-999");
+        assert_eq!(request.order_id.as_str(), "order-999");
         assert_eq!(request.apc, "apc-encrypted-payload");
     }
 
@@ -669,7 +678,7 @@ mod tests {
         let params = ProcessPaymentParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-456".to_owned(),
-            order_id: "order-789".to_owned(),
+            order_id: OrderId::new("order-789").unwrap(),
             payment_method: PaymentMethodParams::BankAccount {
                 account_number: "1234567890".into(),
                 routing_number: "021000021".into(),
@@ -687,7 +696,7 @@ mod tests {
         let params = ProcessPaymentParams {
             merchant_url: "https://merchant.com".to_owned(),
             consumer_id: "user-999".to_owned(),
-            order_id: "order-abc".to_owned(),
+            order_id: OrderId::new("order-abc").unwrap(),
             payment_method: PaymentMethodParams::DigitalWallet {
                 wallet_type: "apple_pay".to_owned(),
                 wallet_token: "token-123".into(),
@@ -747,7 +756,7 @@ mod tests {
         let params = || ProcessPaymentParams {
             merchant_url: "https://merchant.example.com".to_owned(),
             consumer_id: "x".repeat(65),
-            order_id: "order-1".to_owned(),
+            order_id: OrderId::new("order-1").unwrap(),
             payment_method: PaymentMethodParams::DigitalWallet {
                 wallet_type: "apple_pay".to_owned(),
                 wallet_token: "token".into(),

@@ -134,7 +134,8 @@ deployments (no breaking change for the default path).
 
 **FR-6**: WHEN an RSA key is configured, THE SYSTEM SHALL accept only a modulus of
 2048 to 8192 bits (the bounds enforced by `aws-lc-rs`), mirroring the weak-key
-rejection posture of Spec 007.
+rejection posture of Spec 007. The key MUST be exactly one PKCS#8 DER structure:
+bytes before or after it are refused (#384).
 
 **FR-7**: Tests MUST cover RSA-PSS-SHA256 `Acro`/`Apc` construction,
 `Signature-Input`, and signature verification by an independent implementation

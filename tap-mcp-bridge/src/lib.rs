@@ -313,6 +313,7 @@ pub mod mcp;
 pub mod merchant;
 pub mod reliability;
 pub mod security;
+mod serde_object;
 pub mod tap;
 pub mod transport;
 

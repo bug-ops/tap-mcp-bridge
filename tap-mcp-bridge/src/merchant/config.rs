@@ -3,7 +3,7 @@
 //! This module defines TOML-deserializable configuration structures for merchants.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{Ipv4Addr, Ipv6Addr},
     sync::Arc,
 };
@@ -19,6 +19,7 @@ use crate::{
     error::{BridgeError, Result},
     merchant::oauth2::{TokenCache, TokenGeneration},
     security::LoopbackPolicy,
+    transport::http::reject_path_traversal,
 };
 
 /// Root merchant configuration.
@@ -102,6 +103,10 @@ impl MerchantConfig {
         // Validate base_url if not empty (empty is allowed for default config)
         if !self.base_url.is_empty() {
             self.validate_base_url(loopback)?;
+        }
+
+        if !self.api_prefix.is_empty() {
+            validate_api_prefix(&self.api_prefix)?;
         }
 
         // Validate endpoint templates
@@ -195,6 +200,9 @@ fn host_is_disallowed(host: &Host<&str>) -> bool {
 /// Endpoint path overrides.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct EndpointConfig {
+    /// Catalog endpoint of the browse tool (default: "/catalog").
+    pub catalog: Option<String>,
+
     /// Products list endpoint (default: "/products").
     pub products: Option<String>,
 
@@ -229,30 +237,68 @@ impl EndpointConfig {
     /// - Do not start with absolute paths on Windows (`C:`, `D:`, etc.)
     /// - Start with `/` (relative paths only)
     /// - Do not contain NUL bytes, query strings (`?`), fragments (`#`), or whitespace
+    /// - Use braces only as `{id}`, which `product`, `cart_item` and `order` require, `cart` allows
+    ///   and the other endpoints must not contain
     ///
     /// # Errors
     ///
     /// Returns `BridgeError::MerchantConfigError` if any endpoint is invalid.
     pub fn validate(&self) -> Result<()> {
         let endpoints = [
-            ("products", &self.products),
-            ("product", &self.product),
-            ("cart", &self.cart),
-            ("add_to_cart", &self.add_to_cart),
-            ("cart_item", &self.cart_item),
-            ("orders", &self.orders),
-            ("order", &self.order),
-            ("checkout", &self.checkout),
+            ("catalog", &self.catalog, IdSlot::Forbidden),
+            ("products", &self.products, IdSlot::Forbidden),
+            ("product", &self.product, IdSlot::Required),
+            ("cart", &self.cart, IdSlot::Optional),
+            ("add_to_cart", &self.add_to_cart, IdSlot::Forbidden),
+            ("cart_item", &self.cart_item, IdSlot::Required),
+            ("orders", &self.orders, IdSlot::Forbidden),
+            ("order", &self.order, IdSlot::Required),
+            ("checkout", &self.checkout, IdSlot::Forbidden),
         ];
 
-        for (name, endpoint) in endpoints {
+        for (name, endpoint, slot) in endpoints {
             if let Some(path) = endpoint {
-                validate_endpoint_path(name, path)?;
+                validate_template(name, path, slot)?;
             }
         }
 
         Ok(())
     }
+}
+
+/// Whether an endpoint template takes the `{id}` placeholder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdSlot {
+    Required,
+    Optional,
+    Forbidden,
+}
+
+/// Validates an endpoint template and its use of `{id}`.
+pub(crate) fn validate_template(name: &str, path: &str, slot: IdSlot) -> Result<()> {
+    validate_endpoint_path(name, path)?;
+    let has_id = path.contains("{id}");
+    let rule = if path.replace("{id}", "").contains(['{', '}']) {
+        "may use braces only as '{id}'"
+    } else if has_id && slot == IdSlot::Forbidden {
+        "must not contain '{id}'"
+    } else if !has_id && slot == IdSlot::Required {
+        "must contain '{id}'"
+    } else {
+        return Ok(());
+    };
+    Err(BridgeError::MerchantConfigError(format!("endpoint '{name}' {rule}: {path}")))
+}
+
+/// Validates a prefix, which is put before every endpoint path.
+fn validate_api_prefix(prefix: &str) -> Result<()> {
+    validate_template("api_prefix", prefix, IdSlot::Forbidden)?;
+    if prefix.ends_with('/') {
+        return Err(BridgeError::MerchantConfigError(format!(
+            "api_prefix must not end with '/': {prefix}"
+        )));
+    }
+    Ok(())
 }
 
 /// Validates an endpoint path template for security issues.
@@ -312,7 +358,12 @@ pub(crate) fn validate_endpoint_path(name: &str, path: &str) -> Result<()> {
         )));
     }
 
-    Ok(())
+    // What every request refuses must not load.
+    reject_path_traversal(path).map_err(|_| {
+        BridgeError::MerchantConfigError(format!(
+            "endpoint '{name}' contains a segment or character no request may carry: {path:?}"
+        ))
+    })
 }
 
 /// Field name mappings.
@@ -361,7 +412,22 @@ impl FieldMappingConfig {
             validate_field_name("response value", value)?;
         }
 
-        Ok(())
+        ensure_distinct_values("request", &self.request)?;
+        ensure_distinct_values("response", &self.response)
+    }
+}
+
+/// Refuses a table that renames two fields to one name, which would drop a value.
+pub(crate) fn ensure_distinct_values(
+    table: &str,
+    mappings: &HashMap<String, String>,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    match mappings.values().find(|value| !seen.insert(value.as_str())) {
+        None => Ok(()),
+        Some(value) => Err(BridgeError::MerchantConfigError(format!(
+            "{table} field mappings use '{value}' twice"
+        ))),
     }
 }
 

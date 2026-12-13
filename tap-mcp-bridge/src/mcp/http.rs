@@ -12,7 +12,7 @@ use std::{
 use lru::LruCache;
 use reqwest::{Client, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::error::Category;
+use serde_json::{Value, error::Category};
 use tracing::instrument;
 use url::Url;
 
@@ -24,15 +24,19 @@ use crate::{
         CircuitBreaker, CircuitBreakerConfig, CircuitBreakerError, RetryPolicy, is_retryable,
         retry_with_backoff,
     },
+    security::audit::redact_consumer_id,
     tap::{InteractionType, RequestTarget, TapSigner, acro::ContextualData},
     transport::http::{
         body::{ExcerptPolicy, classify_failure, read_response},
-        reject_path_traversal, request_url,
+        path_only, reject_path_traversal, request_url,
     },
 };
 
 /// Maximum length for search parameters (defense in depth).
 const MAX_SEARCH_PARAM_LENGTH: usize = 256;
+
+/// Shortest sent value that is masked in an error excerpt.
+const MIN_MASKED_CHARS: usize = 4;
 
 /// Creates a configured HTTP client with connection pooling.
 ///
@@ -47,8 +51,9 @@ const MAX_SEARCH_PARAM_LENGTH: usize = 256;
 /// `Signature-Agent`, `Content-Digest`) and 307/308 request bodies to the
 /// redirect target. RFC 9421 §1 binds a signature to a specific request — a
 /// redirect is a different request and the agent has not authorized it. A
-/// merchant returning 30x therefore surfaces as a [`BridgeError::MerchantStatus`]
-/// rather than being followed silently.
+/// merchant returning 30x therefore surfaces as an error rather than being followed
+/// silently: [`BridgeError::MerchantStatus`] for a read, and
+/// [`BridgeError::OutcomeUnknown`] for a write, which the merchant may have applied.
 ///
 /// # Errors
 ///
@@ -60,7 +65,7 @@ pub fn create_http_client() -> Result<Client> {
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(BridgeError::HttpError)
+        .map_err(BridgeError::from)
 }
 
 /// Validates a search or category parameter.
@@ -160,9 +165,9 @@ enum SuccessBody {
     skip(signer, request),
     fields(
         merchant_url = request.merchant_url,
-        consumer_id = request.consumer_id,
+        consumer_id = redact_consumer_id(request.consumer_id).as_str(),
         method = request.method.as_str(),
-        path = request.path
+        path = path_only(request.path)
     )
 )]
 pub(crate) async fn execute_tap_request(
@@ -184,9 +189,9 @@ pub(crate) async fn execute_tap_request(
     skip(signer, request),
     fields(
         merchant_url = request.merchant_url,
-        consumer_id = request.consumer_id,
+        consumer_id = redact_consumer_id(request.consumer_id).as_str(),
         method = request.method.as_str(),
-        path = request.path
+        path = path_only(request.path)
     )
 )]
 pub(crate) async fn execute_tap_request_discarding_body(
@@ -317,18 +322,51 @@ async fn send_attempt(
     if success == SuccessBody::Discard && response.status().is_success() {
         return Ok(Vec::new());
     }
-    let sent: Vec<&str> = match &request.payload {
-        TapPayload::Acro(context) => {
-            vec![&context.ip_address, &context.zip, &context.device_data.user_agent]
+    let echoable: Option<Value> = match &request.payload {
+        TapPayload::Json(body) | TapPayload::Prepared { body, .. }
+            if auth.is_none() && !response.status().is_success() =>
+        {
+            serde_json::from_slice(body).ok()
         }
-        TapPayload::Json(_) | TapPayload::Prepared { .. } => Vec::new(),
+        _ => None,
     };
+    let mut sent = Vec::new();
+    if let TapPayload::Acro(context) = &request.payload {
+        sent.extend(
+            [&context.ip_address, &context.zip, &context.device_data.user_agent]
+                .map(String::as_str),
+        );
+    }
+    if let Some(body) = &echoable {
+        collect_maskable_strings(body, &mut sent);
+    }
     let excerpt = if auth.is_some() {
         ExcerptPolicy::Withhold
     } else {
         ExcerptPolicy::Include(&sent)
     };
     read_response(response, excerpt, request.method).await
+}
+
+/// Adds the string values of `body` that are long enough to identify someone. Shorter ones, such
+/// as country and currency codes, stay readable in the excerpt.
+fn collect_maskable_strings<'a>(body: &'a Value, strings: &mut Vec<&'a str>) {
+    match body {
+        Value::String(text) if text.chars().nth(MIN_MASKED_CHARS - 1).is_some() => {
+            strings.push(text);
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_maskable_strings(item, strings);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values() {
+                collect_maskable_strings(field, strings);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
 }
 
 /// Parses the body of a successful response to a read, naming it `what` in the error.
@@ -338,19 +376,23 @@ async fn send_attempt(
 /// Returns [`BridgeError::MerchantError`] with the kind and position of the failure only: the
 /// parser's message quotes merchant values, which may echo credentials.
 pub(crate) fn parse_response<T: DeserializeOwned>(body: &[u8], what: &str) -> Result<T> {
-    serde_json::from_slice(body).map_err(|e| {
-        let kind = match e.classify() {
-            Category::Io => "read",
-            Category::Syntax => "syntax",
-            Category::Data => "unexpected data",
-            Category::Eof => "truncated input",
-        };
-        BridgeError::MerchantError(format!(
-            "failed to parse {what}: {kind} error at line {} column {}",
-            e.line(),
-            e.column()
-        ))
-    })
+    serde_json::from_slice(body).map_err(|e| parse_failure(what, &e))
+}
+
+/// Error for a read response named `what` that did not parse, without the parser's message.
+pub(crate) fn parse_failure(what: &str, error: &serde_json::Error) -> BridgeError {
+    let kind = match error.classify() {
+        Category::Io => "read",
+        Category::Syntax => "syntax",
+        Category::Data => "unexpected data",
+        Category::Eof => "truncated input",
+    };
+    // An error from an already parsed value has no position, which `serde_json` reports as line 0.
+    let position = match error.line() {
+        0 => String::new(),
+        line => format!(" at line {line} column {}", error.column()),
+    };
+    BridgeError::MerchantError(format!("failed to parse {what}: {kind} error{position}"))
 }
 
 /// Parses the body of a successful response to a state-changing request.
@@ -664,6 +706,17 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn test_parse_failure_names_a_position_only_if_there_is_one() {
+        let from_value = serde_json::from_value::<u8>(serde_json::json!("x")).unwrap_err();
+        assert_eq!(
+            parse_failure("order", &from_value).to_string(),
+            "Invalid merchant response: failed to parse order: unexpected data error"
+        );
+        let from_text = serde_json::from_str::<u8>("\"x\"").unwrap_err();
+        assert!(parse_failure("order", &from_text).to_string().ends_with("at line 1 column 3"));
     }
 
     #[test]

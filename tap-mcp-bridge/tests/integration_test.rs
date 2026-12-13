@@ -17,6 +17,7 @@ use tap_mcp_bridge::{
         cart::{AddToCartParams, add_to_cart, get_cart},
         checkout_with_tap,
         context::ConsumerContext,
+        ids::ProductId,
         products::{get_product, get_products},
     },
     merchant::{AuthConfig, DefaultMerchant, MerchantConfig},
@@ -212,7 +213,7 @@ fn test_checkout_and_browse_ignore_unusable_success_bodies() {
             merchant_url: merchant_answering(body.len() + missing, body),
             consumer_id: "user-123".into(),
             cart_id: None,
-            product_id: "p1".into(),
+            product_id: ProductId::new("p1").unwrap(),
             variant_id: None,
             quantity: 1,
         };

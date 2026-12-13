@@ -81,6 +81,9 @@ pub enum BridgeError {
     /// - DNS resolution failures
     /// - TLS/SSL errors
     ///
+    /// The conversion from [`reqwest::Error`] removes the request URL, whose query carries the
+    /// consumer identifier and search terms, so the error is safe to log.
+    ///
     /// # Recovery
     ///
     /// Retry the request with exponential backoff. If the error persists, verify:
@@ -88,7 +91,7 @@ pub enum BridgeError {
     /// - Network connectivity is available
     /// - Firewall/proxy settings allow HTTPS connections
     #[error("HTTP request failed: {0}")]
-    HttpError(#[from] reqwest::Error),
+    HttpError(#[source] reqwest::Error),
 
     /// Invalid merchant response.
     ///
@@ -270,12 +273,6 @@ pub enum BridgeError {
     #[error("Field mapping error: {0}")]
     FieldMappingError(String),
 
-    /// Response transformation error.
-    ///
-    /// This error occurs when a merchant response cannot be transformed to standard format.
-    #[error("Response transformation error: {0}")]
-    TransformationError(String),
-
     /// Transport error.
     ///
     /// This error occurs when a transport-layer operation fails.
@@ -399,7 +396,7 @@ pub enum BridgeError {
     /// A state-changing request failed in a way that leaves its effect unknown.
     ///
     /// The request may have reached the merchant: it was dropped or timed out after connecting, or
-    /// was answered with a server error.
+    /// was answered with a redirect or a server error.
     ///
     /// # Recovery
     ///
@@ -437,6 +434,12 @@ pub enum BridgeError {
         /// Currency of the right operand.
         right: CurrencyCode,
     },
+}
+
+impl From<reqwest::Error> for BridgeError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::HttpError(error.without_url())
+    }
 }
 
 /// Why a token endpoint gave no usable token.

@@ -317,10 +317,8 @@ pub struct MetricUsage {
 impl UsageSummary {
     /// Returns `amount` in the currency of this document.
     #[must_use]
-    #[expect(clippy::todo, reason = "signature stub for #392")]
     pub fn money(&self, amount: Decimal) -> Money {
-        let _ = amount;
-        todo!("#392")
+        Money::new(amount, self.currency.clone())
     }
 }
 

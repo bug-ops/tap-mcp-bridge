@@ -336,10 +336,14 @@ graph LR
 
 ### 3. Timestamp Validation
 
-- `created` must not be too far in the past (e.g., max 5 minutes)
-- `created` must not be in the future (clock skew tolerance: ±30 seconds)
-- `expires` must be after `created`
-- `expires - created ≤ 480 seconds`
+The verifier in this library rejects a signature if any of these is true (times in seconds):
+
+- `now > expires + 60` (expired, with 60 seconds of clock skew tolerance)
+- `created > now + 60` (created in the future)
+- `expires < created`
+- `expires - created > 480`
+
+There is no separate maximum age for `created`: `expires` and the validity window limit it.
 
 ### 4. Payment Data Security
 

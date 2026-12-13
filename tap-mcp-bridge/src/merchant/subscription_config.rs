@@ -7,8 +7,11 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::{
-    error::Result,
-    merchant::config::{validate_endpoint_path, validate_field_name},
+    error::{BridgeError, Result},
+    merchant::{
+        SubscriptionDocument,
+        config::{IdSlot, ensure_distinct_values, validate_field_name, validate_template},
+    },
 };
 
 /// Subscription endpoint configuration.
@@ -51,27 +54,29 @@ pub struct SubscriptionEndpointConfig {
 impl SubscriptionEndpointConfig {
     /// Validates endpoint templates for security issues.
     ///
+    /// `plans` and `subscriptions` must not contain `{id}`; every other template must.
+    ///
     /// # Errors
     ///
     /// Returns error if any endpoint contains invalid patterns.
     pub fn validate(&self) -> Result<()> {
         let endpoints = [
-            ("plans", &self.plans),
-            ("plan", &self.plan),
-            ("subscriptions", &self.subscriptions),
-            ("subscription", &self.subscription),
-            ("cancel", &self.cancel),
-            ("pause", &self.pause),
-            ("resume", &self.resume),
-            ("usage", &self.usage),
-            ("usage_summary", &self.usage_summary),
-            ("payment_method", &self.payment_method),
-            ("proration_preview", &self.proration_preview),
+            ("plans", &self.plans, IdSlot::Forbidden),
+            ("plan", &self.plan, IdSlot::Required),
+            ("subscriptions", &self.subscriptions, IdSlot::Forbidden),
+            ("subscription", &self.subscription, IdSlot::Required),
+            ("cancel", &self.cancel, IdSlot::Required),
+            ("pause", &self.pause, IdSlot::Required),
+            ("resume", &self.resume, IdSlot::Required),
+            ("usage", &self.usage, IdSlot::Required),
+            ("usage_summary", &self.usage_summary, IdSlot::Required),
+            ("payment_method", &self.payment_method, IdSlot::Required),
+            ("proration_preview", &self.proration_preview, IdSlot::Required),
         ];
 
-        for (name, endpoint) in endpoints {
+        for (name, endpoint, slot) in endpoints {
             if let Some(path) = endpoint {
-                validate_endpoint_path(name, path)?;
+                validate_template(name, path, slot)?;
             }
         }
 
@@ -80,6 +85,10 @@ impl SubscriptionEndpointConfig {
 }
 
 /// Subscription field mapping configuration.
+///
+/// Each table maps a merchant's response key to the standard name, like
+/// `[field_mappings.response]`, for one [`SubscriptionDocument`]. It takes precedence over the
+/// base response table for the keys it names and does not affect requests.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SubscriptionFieldMappingConfig {
     /// Plan field mappings.
@@ -100,22 +109,29 @@ pub struct SubscriptionFieldMappingConfig {
 }
 
 impl SubscriptionFieldMappingConfig {
-    /// Validates field mapping names for security issues.
+    /// Validates the mapping tables.
     ///
     /// # Errors
     ///
-    /// Returns error if any field name is invalid.
+    /// Returns error if a field name is invalid, a value is not one of the document's
+    /// [`standard_fields`](SubscriptionDocument::standard_fields), or a table uses a value twice.
     pub fn validate(&self) -> Result<()> {
-        for (context, mappings) in [
-            ("plan", &self.plan),
-            ("subscription", &self.subscription),
-            ("usage", &self.usage),
-            ("proration", &self.proration),
+        for (context, document, mappings) in [
+            ("plan", SubscriptionDocument::Plan, &self.plan),
+            ("subscription", SubscriptionDocument::Subscription, &self.subscription),
+            ("usage", SubscriptionDocument::Usage, &self.usage),
+            ("proration", SubscriptionDocument::Proration, &self.proration),
         ] {
             for (key, value) in mappings {
                 validate_field_name(&format!("{context} key"), key)?;
                 validate_field_name(&format!("{context} value"), value)?;
+                if !document.standard_fields().contains(&value.as_str()) {
+                    return Err(BridgeError::MerchantConfigError(format!(
+                        "{context} field mappings name no such standard field: {value}"
+                    )));
+                }
             }
+            ensure_distinct_values(context, mappings)?;
         }
         Ok(())
     }
@@ -197,7 +213,7 @@ impl SubscriptionSettings {
     /// Returns error if `grace_period_days` is outside valid range (1-365 days).
     pub fn validate(&self) -> Result<()> {
         if self.grace_period_days == 0 || self.grace_period_days > 365 {
-            return Err(crate::error::BridgeError::MerchantConfigError(
+            return Err(BridgeError::MerchantConfigError(
                 "grace_period_days must be between 1 and 365".into(),
             ));
         }
@@ -297,7 +313,7 @@ mod tests {
     fn test_subscription_field_mapping_config_validate_valid() {
         let mut config = SubscriptionFieldMappingConfig::default();
         config.plan.insert("plan_id".to_owned(), "id".to_owned());
-        config.subscription.insert("subscription_id".to_owned(), "sub_id".to_owned());
+        config.subscription.insert("sub_id".to_owned(), "id".to_owned());
 
         let result = config.validate();
         assert!(result.is_ok());
@@ -408,7 +424,7 @@ mod tests {
             plan_name = "name"
 
             [subscription_field_mappings.subscription]
-            subscription_id = "sub_id"
+            sub_id = "id"
 
             [subscription_settings]
             grace_period_days = 10
@@ -490,5 +506,18 @@ mod tests {
         assert!(config.subscription_settings.supports_proration_preview);
         assert!(config.subscription_endpoints.plans.is_none());
         assert!(config.subscription_field_mappings.plan.is_empty());
+    }
+
+    #[test]
+    fn test_grace_period_days_must_be_between_1_and_365() {
+        let validate = |grace_period_days| {
+            SubscriptionSettings { grace_period_days, ..SubscriptionSettings::default() }.validate()
+        };
+        for days in [1, 365] {
+            assert!(validate(days).is_ok(), "{days}");
+        }
+        for days in [0, 366] {
+            assert!(validate(days).is_err(), "{days}");
+        }
     }
 }

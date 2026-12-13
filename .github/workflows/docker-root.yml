@@ -1,0 +1,79 @@
+---
+name: Root Dockerfile
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/docker-root.yml'
+      - 'Dockerfile'
+      - 'Cargo.*'
+      - 'tap-mcp-*/**'
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/docker-root.yml'
+      - 'Dockerfile'
+      - 'Cargo.*'
+      - 'tap-mcp-*/**'
+  schedule:
+    # Weekly, so that newly published Debian fixes are noticed
+    - cron: '0 1 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-scan:
+    name: Build and Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build Docker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          pull: true
+          tags: tap-mcp-server:root
+          cache-from: type=gha,scope=docker-root
+          cache-to: type=gha,scope=docker-root,mode=max
+          # A cached `apt-get upgrade` layer would never pick up new fixes.
+          no-cache-filters: runtime
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        # Trivy exits 1 when findings are present; without continue-on-error
+        # the SARIF upload would be skipped and findings lost.
+        continue-on-error: true
+        with:
+          image-ref: tap-mcp-server:root
+          format: sarif
+          output: trivy-root-results.sarif
+          severity: CRITICAL,HIGH
+          # Findings without a Debian fix are deliberately not reported.
+          ignore-unfixed: true
+          exit-code: '1'
+          limit-severities-for-sarif: true
+
+      - name: Upload Trivy results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-root-results.sarif
+          category: trivy-root-dockerfile
