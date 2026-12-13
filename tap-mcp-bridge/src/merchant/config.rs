@@ -5,14 +5,19 @@
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, Ipv6Addr},
+    sync::Arc,
 };
 
-use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use reqwest::{
+    Client,
+    header::{AUTHORIZATION, HeaderName, HeaderValue},
+};
 use serde::Deserialize;
 use url::{Host, Url};
 
 use crate::{
     error::{BridgeError, Result},
+    merchant::oauth2::{TokenCache, TokenGeneration},
     security::LoopbackPolicy,
 };
 
@@ -107,7 +112,7 @@ impl MerchantConfig {
 
         // Validate auth configuration
         if let Some(ref auth) = self.auth {
-            auth.validate()?;
+            auth.validate_with(loopback)?;
             if self.base_url.is_empty() {
                 return Err(BridgeError::MerchantConfigError(NO_BASE_URL.to_owned()));
             }
@@ -406,27 +411,34 @@ const ORIGIN_MISMATCH: &str =
 /// A merchant's credentials, bound to the origin they were configured for.
 ///
 /// The merchant URL of a request comes from the caller, so credentials are only released to a URL
-/// with the same origin as the configured `base_url`.
+/// with the same origin as the configured `base_url`. For `OAuth2` this also covers the token
+/// request: a foreign URL obtains no token.
 #[derive(Debug, Clone, Copy)]
 pub struct MerchantAuth<'a> {
-    config: &'a AuthConfig,
+    source: &'a AuthSource,
     base_url: &'a str,
 }
 
 impl<'a> MerchantAuth<'a> {
-    pub(crate) fn new(config: &'a AuthConfig, base_url: &'a str) -> Self {
-        Self { config, base_url }
+    pub(crate) fn new(source: &'a AuthSource, base_url: &'a str) -> Self {
+        Self { source, base_url }
     }
 
-    /// Builds the credential header for a request to `url` from the process environment.
-    pub(crate) fn resolve_for(self, url: &Url) -> Result<AuthHeader> {
-        self.resolve_for_with(url, |name| std::env::var(name).ok())
+    /// Builds the credential header for a request to `url` from the process environment,
+    /// fetching an `OAuth2` token over `client` when needed.
+    pub(crate) async fn resolve_for(self, client: &Client, url: &Url) -> Result<AuthHeader> {
+        self.resolve_for_with(client, url, |name| std::env::var(name).ok()).await
     }
 
     /// Like [`resolve_for`](Self::resolve_for), reading the secret through `lookup`.
     ///
     /// The origin is checked first, so the secret is not even read for a foreign URL.
-    pub(crate) fn resolve_for_with<F>(self, url: &Url, lookup: F) -> Result<AuthHeader>
+    pub(crate) async fn resolve_for_with<F>(
+        self,
+        client: &Client,
+        url: &Url,
+        lookup: F,
+    ) -> Result<AuthHeader>
     where
         F: Fn(&str) -> Option<String>,
     {
@@ -436,8 +448,69 @@ impl<'a> MerchantAuth<'a> {
         if !Url::parse(self.base_url).is_ok_and(|base| base.origin() == url.origin()) {
             return Err(BridgeError::MerchantConfigError(ORIGIN_MISMATCH.to_owned()));
         }
-        self.config.resolve_with(lookup)
+        match self.source {
+            AuthSource::Static(config) => config.resolve_with(lookup),
+            AuthSource::OAuth2(cache) => cache.authorization(client, lookup).await,
+        }
     }
+
+    /// Records that the merchant refused `header`, so that the next call fetches a new token.
+    pub(crate) fn refused(self, header: &AuthHeader) {
+        if let (AuthSource::OAuth2(cache), Some(generation)) = (self.source, header.generation) {
+            cache.invalidate(generation);
+        }
+    }
+}
+
+/// Where a merchant's credentials come from, built once from a validated [`AuthConfig`].
+#[derive(Debug, Clone)]
+pub(crate) enum AuthSource {
+    /// A secret sent as it is.
+    Static(AuthConfig),
+    /// Bearer tokens obtained with client credentials; clones share the cache.
+    OAuth2(Arc<TokenCache>),
+}
+
+impl From<&AuthConfig> for AuthSource {
+    fn from(config: &AuthConfig) -> Self {
+        match config {
+            AuthConfig::ApiKey { .. } | AuthConfig::Bearer { .. } => Self::Static(config.clone()),
+            AuthConfig::OAuth2ClientCredentials {
+                token_url,
+                client_id,
+                client_secret_env,
+                scope,
+            } => Self::OAuth2(Arc::new(TokenCache::new(
+                token_url.clone(),
+                client_id.clone(),
+                client_secret_env.clone(),
+                scope.clone(),
+            ))),
+        }
+    }
+}
+
+/// Reads the secret named by a configuration.
+///
+/// Fails when the secret is missing or empty, so that a request is never sent without the
+/// configured authentication.
+pub(crate) fn read_secret<F>(env_var: &str, lookup: F) -> Result<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(env_var).filter(|secret| !secret.is_empty()).ok_or_else(|| {
+        BridgeError::MerchantConfigError(format!(
+            "environment variable {} is not set",
+            shown_env_var(env_var)
+        ))
+    })
+}
+
+/// A header value that stays out of `Debug` output, or `None` if `text` cannot be one.
+pub(crate) fn sensitive_header(text: &str) -> Option<HeaderValue> {
+    let mut value = HeaderValue::from_str(text).ok()?;
+    value.set_sensitive(true);
+    Some(value)
 }
 
 /// Authentication configuration.
@@ -456,6 +529,20 @@ pub enum AuthConfig {
         /// Environment variable containing the token.
         env_var: String,
     },
+    /// `OAuth2` client credentials (RFC 6749 section 4.4): bearer tokens are fetched from
+    /// `token_url`, cached until shortly before they expire and sent to the merchant.
+    #[serde(rename = "oauth2_client_credentials")]
+    OAuth2ClientCredentials {
+        /// HTTPS URL of the token endpoint.
+        token_url: String,
+        /// Client identifier.
+        client_id: String,
+        /// Environment variable containing the client secret.
+        client_secret_env: String,
+        /// Space-separated scopes to request (optional).
+        #[serde(default)]
+        scope: Option<String>,
+    },
 }
 
 /// Header carrying a merchant credential, ready to attach to a request.
@@ -467,6 +554,8 @@ pub(crate) struct AuthHeader {
     pub(crate) name: HeaderName,
     /// Header value holding the secret.
     pub(crate) value: HeaderValue,
+    /// Which `OAuth2` token the value holds, if it holds one.
+    pub(crate) generation: Option<TokenGeneration>,
 }
 
 impl AuthConfig {
@@ -478,11 +567,17 @@ impl AuthConfig {
     ///   configuration cannot send the bridge's own secrets to a merchant
     /// - Header names do not contain injection characters
     /// - API key headers do not replace a TAP or message framing header
+    /// - `OAuth2` `token_url` obeys the rules of `base_url`, `client_id` is printable ASCII and
+    ///   `scope` is a space-separated list of RFC 6749 scope tokens
     ///
     /// # Errors
     ///
     /// Returns `BridgeError::MerchantConfigError` if any value is invalid.
     pub fn validate(&self) -> Result<()> {
+        self.validate_with(LoopbackPolicy::from_env())
+    }
+
+    fn validate_with(&self, loopback: LoopbackPolicy) -> Result<()> {
         match self {
             Self::ApiKey { header, env_var } => {
                 validate_env_var_name(env_var)?;
@@ -492,47 +587,78 @@ impl AuthConfig {
             Self::Bearer { env_var } => {
                 validate_env_var_name(env_var)?;
             }
+            Self::OAuth2ClientCredentials { token_url, client_id, client_secret_env, scope } => {
+                validate_https_url("token_url", token_url, loopback)?;
+                validate_client_id(client_id)?;
+                validate_env_var_name(client_secret_env)?;
+                if let Some(scope) = scope {
+                    validate_scope(scope)?;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Builds the header from the secret returned by `lookup`.
-    ///
-    /// Fails when the secret is missing or empty, so that a request is never
-    /// sent without the configured authentication.
+    /// Builds the header from the secret returned by `lookup`, for the static schemes.
     pub(crate) fn resolve_with<F>(&self, lookup: F) -> Result<AuthHeader>
     where
         F: Fn(&str) -> Option<String>,
     {
         // Configurations built in code skip `MerchantConfig::validate`.
         self.validate()?;
-        let (Self::ApiKey { env_var, .. } | Self::Bearer { env_var }) = self;
-        let secret = lookup(env_var).filter(|secret| !secret.is_empty()).ok_or_else(|| {
-            BridgeError::MerchantConfigError(format!(
-                "environment variable {} is not set",
-                shown_env_var(env_var)
-            ))
-        })?;
+        let (env_var, api_key_header) = match self {
+            Self::ApiKey { header, env_var } => (env_var, Some(header)),
+            Self::Bearer { env_var } => (env_var, None),
+            Self::OAuth2ClientCredentials { .. } => {
+                return Err(BridgeError::MerchantConfigError(
+                    "OAuth2 credentials come from the token endpoint".to_owned(),
+                ));
+            }
+        };
+        let secret = read_secret(env_var, lookup)?;
 
-        let (name, text) = match self {
-            Self::ApiKey { header, .. } => {
+        let (name, text) = match api_key_header {
+            Some(header) => {
                 let name = HeaderName::from_bytes(header.as_bytes()).map_err(|_| {
                     BridgeError::MerchantConfigError(format!("invalid header name: {header}"))
                 })?;
                 (name, secret)
             }
-            Self::Bearer { .. } => (AUTHORIZATION, format!("Bearer {secret}")),
+            None => (AUTHORIZATION, format!("Bearer {secret}")),
         };
 
-        let mut value = HeaderValue::from_str(&text).map_err(|_| {
+        let value = sensitive_header(&text).ok_or_else(|| {
             BridgeError::MerchantConfigError(format!(
-                "environment variable {env_var} is not a valid header value"
+                "environment variable {} is not a valid header value",
+                shown_env_var(env_var)
             ))
         })?;
-        value.set_sensitive(true);
 
-        Ok(AuthHeader { name, value })
+        Ok(AuthHeader { name, value, generation: None })
     }
+}
+
+/// Validates an `OAuth2` client identifier: RFC 6749 allows printable ASCII.
+fn validate_client_id(client_id: &str) -> Result<()> {
+    if client_id.is_empty() || !client_id.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return Err(BridgeError::MerchantConfigError(
+            "client_id must be non-empty printable ASCII".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a space-separated scope list against the RFC 6749 scope-token characters.
+fn validate_scope(scope: &str) -> Result<()> {
+    let is_token = |token: &str| {
+        !token.is_empty() && token.bytes().all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~'))
+    };
+    if !scope.split(' ').all(is_token) {
+        return Err(BridgeError::MerchantConfigError(
+            "scope must be a space-separated list of RFC 6749 scope tokens".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// The configured name as errors may show it.
@@ -1270,16 +1396,18 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("must not be empty"));
     }
 
-    #[test]
-    fn test_resolve_for_releases_credentials_only_to_the_base_url_origin() {
-        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
-        let auth = MerchantAuth::new(&config, "https://api.example.com/v1");
-        let resolve = |url: &str| {
-            auth.resolve_for_with(&Url::parse(url).unwrap(), |_| Some("s3cr3t".to_owned()))
+    #[tokio::test]
+    async fn test_resolve_for_releases_credentials_only_to_the_base_url_origin() {
+        let source = AuthSource::from(&AuthConfig::Bearer { env_var: "TOKEN".to_owned() });
+        let auth = MerchantAuth::new(&source, "https://api.example.com/v1");
+        let client = Client::new();
+        let resolve = async |url: &str| {
+            let url = Url::parse(url).unwrap();
+            auth.resolve_for_with(&client, &url, |_| Some("s3cr3t".to_owned())).await
         };
 
         for same in ["https://api.example.com", "https://API.example.com:443/other"] {
-            assert!(resolve(same).is_ok(), "{same}");
+            assert!(resolve(same).await.is_ok(), "{same}");
         }
         for foreign in [
             "https://attacker.example",
@@ -1288,20 +1416,22 @@ mod tests {
             "https://api.example.com:8443",
             "http://api.example.com",
         ] {
-            let error = resolve(foreign).unwrap_err().to_string();
+            let error = resolve(foreign).await.unwrap_err().to_string();
             assert!(error.contains(ORIGIN_MISMATCH), "{foreign}: {error}");
             assert!(!error.contains("attacker") && !error.contains("s3cr3t"), "{error}");
         }
     }
 
-    #[test]
-    fn test_resolve_for_without_usable_base_url_does_not_read_the_secret() {
-        let config = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
+    #[tokio::test]
+    async fn test_resolve_for_without_usable_base_url_does_not_read_the_secret() {
+        let source = AuthSource::from(&AuthConfig::Bearer { env_var: "TOKEN".to_owned() });
+        let client = Client::new();
         let url = Url::parse("https://api.example.com").unwrap();
 
         for base_url in ["", "not a url", "data:text/plain,x"] {
-            let result = MerchantAuth::new(&config, base_url)
-                .resolve_for_with(&url, |_| unreachable!("secret read for {base_url}"));
+            let result = MerchantAuth::new(&source, base_url)
+                .resolve_for_with(&client, &url, |_| unreachable!("secret read for {base_url}"))
+                .await;
             assert!(result.is_err(), "{base_url}");
         }
     }

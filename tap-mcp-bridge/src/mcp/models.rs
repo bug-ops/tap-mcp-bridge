@@ -7,6 +7,8 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::error::BridgeError;
+
 /// Product in a merchant catalog.
 ///
 /// Represents a product with pricing, images, and variants.
@@ -187,6 +189,7 @@ pub enum PaymentStatus {
 
 /// Payment processing result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "PaymentResultWire", into = "PaymentResultWire")]
 pub struct PaymentResult {
     /// Transaction identifier.
     pub transaction_id: String,
@@ -194,12 +197,142 @@ pub struct PaymentResult {
     pub status: PaymentStatus,
     /// Order identifier.
     pub order_id: String,
-    /// Payment amount.
-    pub amount: Decimal,
-    /// Currency code (ISO 4217).
-    pub currency: CurrencyCode,
+    /// Payment amount, on the wire as `amount` and `currency`.
+    pub amount: Money,
     /// Status message (optional).
     pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PaymentResultWire {
+    transaction_id: String,
+    status: PaymentStatus,
+    order_id: String,
+    amount: Decimal,
+    currency: CurrencyCode,
+    message: Option<String>,
+}
+
+impl From<PaymentResultWire> for PaymentResult {
+    fn from(wire: PaymentResultWire) -> Self {
+        Self {
+            transaction_id: wire.transaction_id,
+            status: wire.status,
+            order_id: wire.order_id,
+            amount: Money::new(wire.amount, wire.currency),
+            message: wire.message,
+        }
+    }
+}
+
+impl From<PaymentResult> for PaymentResultWire {
+    fn from(result: PaymentResult) -> Self {
+        Self {
+            transaction_id: result.transaction_id,
+            status: result.status,
+            order_id: result.order_id,
+            amount: result.amount.amount,
+            currency: result.amount.currency,
+            message: result.message,
+        }
+    }
+}
+
+/// An amount together with its currency, so that currencies cannot be mixed up in arithmetic.
+///
+/// # Examples
+///
+/// ```
+/// use rust_decimal::Decimal;
+/// use tap_mcp_bridge::mcp::models::Money;
+///
+/// # fn example() -> tap_mcp_bridge::error::Result<()> {
+/// let price = Money::new(Decimal::new(250, 2), "EUR".parse()?);
+/// let total = price.clone().checked_add(price)?;
+/// assert_eq!(total.amount(), Decimal::new(500, 2));
+///
+/// let dollars = Money::new(Decimal::ONE, "USD".parse()?);
+/// assert!(total.checked_add(dollars).is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Money {
+    amount: Decimal,
+    currency: CurrencyCode,
+}
+
+impl Money {
+    /// Creates an amount in the given currency.
+    #[must_use]
+    pub fn new(amount: Decimal, currency: CurrencyCode) -> Self {
+        Self { amount, currency }
+    }
+
+    /// Returns the amount.
+    #[must_use]
+    pub fn amount(&self) -> Decimal {
+        self.amount
+    }
+
+    /// Returns the currency.
+    #[must_use]
+    pub fn currency(&self) -> &CurrencyCode {
+        &self.currency
+    }
+
+    /// Adds `other`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BridgeError::CurrencyMismatch`] if the currencies differ and
+    /// [`BridgeError::InvalidInput`] if the sum overflows.
+    pub fn checked_add(self, other: Self) -> crate::error::Result<Self> {
+        self.combine(other, Decimal::checked_add)
+    }
+
+    /// Subtracts `other`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BridgeError::CurrencyMismatch`] if the currencies differ and
+    /// [`BridgeError::InvalidInput`] if the difference overflows.
+    pub fn checked_sub(self, other: Self) -> crate::error::Result<Self> {
+        self.combine(other, Decimal::checked_sub)
+    }
+
+    /// Splits into amount and currency.
+    pub(crate) fn into_parts(self) -> (Decimal, CurrencyCode) {
+        (self.amount, self.currency)
+    }
+
+    /// Returns the amount of a value that must be in `currency`.
+    pub(crate) fn amount_in(&self, currency: &CurrencyCode) -> crate::error::Result<Decimal> {
+        if self.currency != *currency {
+            return Err(BridgeError::CurrencyMismatch {
+                left: currency.clone(),
+                right: self.currency.clone(),
+            });
+        }
+        Ok(self.amount)
+    }
+
+    fn combine(
+        self,
+        other: Self,
+        operation: fn(Decimal, Decimal) -> Option<Decimal>,
+    ) -> crate::error::Result<Self> {
+        let (other, other_currency) = other.into_parts();
+        if self.currency != other_currency {
+            return Err(BridgeError::CurrencyMismatch {
+                left: self.currency,
+                right: other_currency,
+            });
+        }
+        let amount = operation(self.amount, other)
+            .ok_or_else(|| BridgeError::InvalidInput("money amount overflow".to_owned()))?;
+        Ok(Self { amount, currency: self.currency })
+    }
 }
 
 /// ISO 4217 currency code, validated and normalized to uppercase.
@@ -232,11 +365,11 @@ impl CurrencyCode {
 }
 
 impl TryFrom<String> for CurrencyCode {
-    type Error = crate::error::BridgeError;
+    type Error = BridgeError;
 
     fn try_from(mut value: String) -> Result<Self, Self::Error> {
         if value.len() != 3 || !value.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Err(crate::error::BridgeError::InvalidInput(
+            return Err(BridgeError::InvalidInput(
                 "currency code must be 3 ASCII letters".to_owned(),
             ));
         }
@@ -246,7 +379,7 @@ impl TryFrom<String> for CurrencyCode {
 }
 
 impl std::str::FromStr for CurrencyCode {
-    type Err = crate::error::BridgeError;
+    type Err = BridgeError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::try_from(value.to_owned())
@@ -601,8 +734,7 @@ mod tests {
             transaction_id: "txn-abc123".to_owned(),
             status: PaymentStatus::Approved,
             order_id: "order-456".to_owned(),
-            amount: Decimal::new(9999, 2),
-            currency: "USD".parse().unwrap(),
+            amount: Money::new(Decimal::new(9999, 2), "USD".parse().unwrap()),
             message: Some("Payment successful".to_owned()),
         };
 
@@ -617,8 +749,7 @@ mod tests {
             transaction_id: "txn-xyz789".to_owned(),
             status: PaymentStatus::Declined,
             order_id: "order-789".to_owned(),
-            amount: Decimal::new(5000, 2),
-            currency: "EUR".parse().unwrap(),
+            amount: Money::new(Decimal::new(5000, 2), "EUR".parse().unwrap()),
             message: Some("Insufficient funds".to_owned()),
         };
 
@@ -632,8 +763,7 @@ mod tests {
             transaction_id: "txn-test".to_owned(),
             status: PaymentStatus::Pending,
             order_id: "order-test".to_owned(),
-            amount: Decimal::new(12345, 2),
-            currency: "GBP".parse().unwrap(),
+            amount: Money::new(Decimal::new(12345, 2), "GBP".parse().unwrap()),
             message: None,
         };
 

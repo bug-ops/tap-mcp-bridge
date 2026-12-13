@@ -5,7 +5,8 @@
 
 use std::{mem, num::NonZeroUsize, sync::LazyLock};
 
-use serde::{Deserialize, Serialize};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use tracing::{info, instrument};
 use zeroize::Zeroizing;
 
@@ -43,29 +44,29 @@ pub struct ProcessPaymentParams {
 
 /// Payment method parameters.
 ///
-/// Sensitive payment data that will be encrypted in APC.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// Sensitive payment data that will be encrypted in APC. Card, account and wallet values are
+/// [`SecretString`]s: `Debug` does not show them and they are wiped when dropped.
+#[derive(Debug)]
 pub enum PaymentMethodParams {
     /// Credit or debit card.
     Card {
         /// Card number.
-        card_number: String,
+        card_number: SecretString,
         /// Expiry month (01-12).
         expiry_month: String,
         /// Expiry year (2-digit or 4-digit).
         expiry_year: String,
         /// CVV/CVC.
-        cvv: String,
+        cvv: SecretString,
         /// Cardholder name.
         cardholder_name: String,
     },
     /// Bank account (ACH).
     BankAccount {
         /// Account number.
-        account_number: String,
+        account_number: SecretString,
         /// Routing number.
-        routing_number: String,
+        routing_number: SecretString,
         /// Account type (checking or savings).
         account_type: String,
         /// Account holder name.
@@ -76,10 +77,67 @@ pub enum PaymentMethodParams {
         /// Wallet type (`apple_pay`, `google_pay`, etc.).
         wallet_type: String,
         /// Encrypted wallet token.
-        wallet_token: String,
+        wallet_token: SecretString,
         /// Account holder name.
         account_holder_name: String,
     },
+}
+
+/// The accepted shape. Its parser messages quote values, so they are never passed on.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum RawPaymentMethod {
+    Card {
+        card_number: SecretString,
+        expiry_month: String,
+        expiry_year: String,
+        cvv: SecretString,
+        cardholder_name: String,
+    },
+    BankAccount {
+        account_number: SecretString,
+        routing_number: SecretString,
+        account_type: String,
+        account_holder_name: String,
+    },
+    DigitalWallet {
+        wallet_type: String,
+        wallet_token: SecretString,
+        account_holder_name: String,
+    },
+}
+
+impl<'de> Deserialize<'de> for PaymentMethodParams {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = RawPaymentMethod::deserialize(deserializer).map_err(|_| {
+            D::Error::custom(
+                "invalid payment_method: expected an object with a known type and string fields",
+            )
+        })?;
+        Ok(match raw {
+            RawPaymentMethod::Card {
+                card_number,
+                expiry_month,
+                expiry_year,
+                cvv,
+                cardholder_name,
+            } => Self::Card { card_number, expiry_month, expiry_year, cvv, cardholder_name },
+            RawPaymentMethod::BankAccount {
+                account_number,
+                routing_number,
+                account_type,
+                account_holder_name,
+            } => Self::BankAccount {
+                account_number,
+                routing_number,
+                account_type,
+                account_holder_name,
+            },
+            RawPaymentMethod::DigitalWallet { wallet_type, wallet_token, account_holder_name } => {
+                Self::DigitalWallet { wallet_type, wallet_token, account_holder_name }
+            }
+        })
+    }
 }
 
 impl TryFrom<PaymentMethodParams> for PaymentMethod {
@@ -95,8 +153,8 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
                 cardholder_name,
             } => {
                 // Wiped if the expiry is rejected, before `CardData` can take ownership
-                let mut number = Zeroizing::new(card_number);
-                let mut cvv = Zeroizing::new(cvv);
+                let mut number = Zeroizing::new(card_number.expose_secret().to_owned());
+                let mut cvv = Zeroizing::new(cvv.expose_secret().to_owned());
                 let exp_month = expiry_month.try_into()?;
                 let exp_year = expiry_year.try_into()?;
                 Self::Card(CardData {
@@ -113,8 +171,8 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
                 account_type,
                 account_holder_name,
             } => {
-                let mut account_number = Zeroizing::new(account_number);
-                let mut routing_number = Zeroizing::new(routing_number);
+                let mut account_number = Zeroizing::new(account_number.expose_secret().to_owned());
+                let mut routing_number = Zeroizing::new(routing_number.expose_secret().to_owned());
                 let account_type = account_type.try_into()?;
                 Self::BankAccount(BankAccountData {
                     account_number: mem::take(&mut *account_number),
@@ -129,7 +187,7 @@ impl TryFrom<PaymentMethodParams> for PaymentMethod {
                 account_holder_name,
             } => Self::DigitalWallet(DigitalWalletData {
                 wallet_type,
-                wallet_token,
+                wallet_token: wallet_token.expose_secret().to_owned(),
                 account_holder_name,
             }),
         })
@@ -364,10 +422,10 @@ mod tests {
     #[test]
     fn test_payment_method_params_card() {
         let params = PaymentMethodParams::Card {
-            card_number: "4111111111111111".to_owned(),
+            card_number: "4111111111111111".into(),
             expiry_month: "12".to_owned(),
             expiry_year: "25".to_owned(),
-            cvv: "123".to_owned(),
+            cvv: "123".into(),
             cardholder_name: "John Doe".to_owned(),
         };
 
@@ -386,10 +444,10 @@ mod tests {
 
         for (number, month, year, cvv) in cards {
             let params = PaymentMethodParams::Card {
-                card_number: number.to_owned(),
+                card_number: number.into(),
                 expiry_month: month.to_owned(),
                 expiry_year: year.to_owned(),
-                cvv: cvv.to_owned(),
+                cvv: cvv.into(),
                 cardholder_name: "Test User".to_owned(),
             };
 
@@ -407,8 +465,8 @@ mod tests {
     #[test]
     fn test_payment_method_params_bank_account() {
         let params = PaymentMethodParams::BankAccount {
-            account_number: "1234567890".to_owned(),
-            routing_number: "021000021".to_owned(),
+            account_number: "1234567890".into(),
+            routing_number: "021000021".into(),
             account_type: "checking".to_owned(),
             account_holder_name: "Jane Doe".to_owned(),
         };
@@ -423,8 +481,8 @@ mod tests {
 
         for account_type in account_types {
             let params = PaymentMethodParams::BankAccount {
-                account_number: "9876543210".to_owned(),
-                routing_number: "111000025".to_owned(),
+                account_number: "9876543210".into(),
+                routing_number: "111000025".into(),
                 account_type: account_type.to_owned(),
                 account_holder_name: "Test User".to_owned(),
             };
@@ -441,7 +499,7 @@ mod tests {
     fn test_payment_method_params_digital_wallet() {
         let params = PaymentMethodParams::DigitalWallet {
             wallet_type: "apple_pay".to_owned(),
-            wallet_token: "encrypted-token-abc123".to_owned(),
+            wallet_token: "encrypted-token-abc123".into(),
             account_holder_name: "John Smith".to_owned(),
         };
 
@@ -456,7 +514,7 @@ mod tests {
         for wallet_type in wallet_types {
             let params = PaymentMethodParams::DigitalWallet {
                 wallet_type: wallet_type.to_owned(),
-                wallet_token: "token-123".to_owned(),
+                wallet_token: "token-123".into(),
                 account_holder_name: "Test User".to_owned(),
             };
 
@@ -475,10 +533,10 @@ mod tests {
             consumer_id: "user-123".to_owned(),
             order_id: "order-456".to_owned(),
             payment_method: PaymentMethodParams::Card {
-                card_number: "4111111111111111".to_owned(),
+                card_number: "4111111111111111".into(),
                 expiry_month: "12".to_owned(),
                 expiry_year: "25".to_owned(),
-                cvv: "123".to_owned(),
+                cvv: "123".into(),
                 cardholder_name: "John Doe".to_owned(),
             },
             merchant_public_key_pem: "test-key".to_owned(),
@@ -552,10 +610,10 @@ mod tests {
     #[test]
     fn test_card_data_conversion() {
         let params = PaymentMethodParams::Card {
-            card_number: "5555555555554444".to_owned(),
+            card_number: "5555555555554444".into(),
             expiry_month: "06".to_owned(),
             expiry_year: "2026".to_owned(),
-            cvv: "789".to_owned(),
+            cvv: "789".into(),
             cardholder_name: "Jane Smith".to_owned(),
         };
 
@@ -573,8 +631,8 @@ mod tests {
     #[test]
     fn test_bank_account_data_conversion() {
         let params = PaymentMethodParams::BankAccount {
-            account_number: "9876543210".to_owned(),
-            routing_number: "111000025".to_owned(),
+            account_number: "9876543210".into(),
+            routing_number: "111000025".into(),
             account_type: "savings".to_owned(),
             account_holder_name: "Bob Johnson".to_owned(),
         };
@@ -593,7 +651,7 @@ mod tests {
     fn test_digital_wallet_data_conversion() {
         let params = PaymentMethodParams::DigitalWallet {
             wallet_type: "google_pay".to_owned(),
-            wallet_token: "encrypted-token-xyz".to_owned(),
+            wallet_token: "encrypted-token-xyz".into(),
             account_holder_name: "Alice Brown".to_owned(),
         };
 
@@ -613,8 +671,8 @@ mod tests {
             consumer_id: "user-456".to_owned(),
             order_id: "order-789".to_owned(),
             payment_method: PaymentMethodParams::BankAccount {
-                account_number: "1234567890".to_owned(),
-                routing_number: "021000021".to_owned(),
+                account_number: "1234567890".into(),
+                routing_number: "021000021".into(),
                 account_type: "checking".to_owned(),
                 account_holder_name: "Test User".to_owned(),
             },
@@ -632,7 +690,7 @@ mod tests {
             order_id: "order-abc".to_owned(),
             payment_method: PaymentMethodParams::DigitalWallet {
                 wallet_type: "apple_pay".to_owned(),
-                wallet_token: "token-123".to_owned(),
+                wallet_token: "token-123".into(),
                 account_holder_name: "Test User".to_owned(),
             },
             merchant_public_key_pem: "pem-key".to_owned(),
@@ -644,10 +702,10 @@ mod tests {
     #[test]
     fn test_empty_cvv() {
         let params = PaymentMethodParams::Card {
-            card_number: "4111111111111111".to_owned(),
+            card_number: "4111111111111111".into(),
             expiry_month: "12".to_owned(),
             expiry_year: "25".to_owned(),
-            cvv: String::new(),
+            cvv: String::new().into(),
             cardholder_name: "Test User".to_owned(),
         };
 
@@ -664,10 +722,10 @@ mod tests {
 
         for year in year_formats {
             let params = PaymentMethodParams::Card {
-                card_number: "4111111111111111".to_owned(),
+                card_number: "4111111111111111".into(),
                 expiry_month: "12".to_owned(),
                 expiry_year: year.to_owned(),
-                cvv: "123".to_owned(),
+                cvv: "123".into(),
                 cardholder_name: "Test User".to_owned(),
             };
 
@@ -692,7 +750,7 @@ mod tests {
             order_id: "order-1".to_owned(),
             payment_method: PaymentMethodParams::DigitalWallet {
                 wallet_type: "apple_pay".to_owned(),
-                wallet_token: "token".to_owned(),
+                wallet_token: "token".into(),
                 account_holder_name: "J".to_owned(),
             },
             merchant_public_key_pem: String::new(),
@@ -736,5 +794,25 @@ mod tests {
             PAYMENT_RATE_LIMITER.acquire(&bob).await.is_ok(),
             "bob's bucket must be independent of alice's"
         );
+    }
+
+    #[test]
+    fn test_shape_errors_do_not_echo_payment_values() {
+        let number = uuid::Uuid::new_v4().as_u128().to_string();
+        let cvv = u64::from(std::process::id()) + 700_000_000;
+        let shapes = [
+            serde_json::json!(format!("{number} {cvv}")),
+            serde_json::json!(cvv),
+            serde_json::json!([number, cvv]),
+            serde_json::json!({"type": number, "cvv": cvv}),
+            serde_json::json!({"type": "card", "card_number": cvv}),
+            serde_json::json!({"type": "card", "card_number": number, "expiry_month": cvv}),
+        ];
+
+        for shape in shapes {
+            let error = serde_json::from_value::<PaymentMethodParams>(shape).unwrap_err();
+            let text = error.to_string();
+            assert!(!text.contains(&number) && !text.contains(&cvv.to_string()), "{text}");
+        }
     }
 }

@@ -517,8 +517,12 @@ struct GetOrderRequest {
 }
 
 /// Payment method request (mirrors `tap_mcp_bridge::mcp::payment::PaymentMethodParams`).
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(
+    dead_code,
+    reason = "describes the input schema; the library type is deserialized"
+)]
 enum PaymentMethodRequest {
     /// Credit or debit card
     Card {
@@ -555,36 +559,6 @@ enum PaymentMethodRequest {
     },
 }
 
-impl From<PaymentMethodRequest> for PaymentMethodParams {
-    fn from(m: PaymentMethodRequest) -> Self {
-        match m {
-            PaymentMethodRequest::Card {
-                card_number,
-                expiry_month,
-                expiry_year,
-                cvv,
-                cardholder_name,
-            } => Self::Card { card_number, expiry_month, expiry_year, cvv, cardholder_name },
-            PaymentMethodRequest::BankAccount {
-                account_number,
-                routing_number,
-                account_type,
-                account_holder_name,
-            } => Self::BankAccount {
-                account_number,
-                routing_number,
-                account_type,
-                account_holder_name,
-            },
-            PaymentMethodRequest::DigitalWallet {
-                wallet_type,
-                wallet_token,
-                account_holder_name,
-            } => Self::DigitalWallet { wallet_type, wallet_token, account_holder_name },
-        }
-    }
-}
-
 /// Process-payment request parameters wrapper for MCP deserialization
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ProcessPaymentRequest {
@@ -595,7 +569,8 @@ struct ProcessPaymentRequest {
     /// Order ID
     order_id: String,
     /// Payment method (sensitive fields are encrypted into APC)
-    payment_method: PaymentMethodRequest,
+    #[schemars(with = "PaymentMethodRequest")]
+    payment_method: PaymentMethodParams,
     /// Merchant RSA public key in PEM format (for APC encryption)
     merchant_public_key_pem: String,
 }
@@ -984,7 +959,7 @@ impl TapMcpServer {
             merchant_url: params.0.merchant_url,
             consumer_id: params.0.consumer_id,
             order_id: params.0.order_id,
-            payment_method: params.0.payment_method.into(),
+            payment_method: params.0.payment_method,
             merchant_public_key_pem: params.0.merchant_public_key_pem,
         };
 
@@ -1374,5 +1349,71 @@ mod tests {
         // tools. `null` and `arguments`-omitted are normalized by rmcp to `{}`
         // before reaching us, so the e2e contract is covered by this single check.
         assert!(serde_json::from_str::<EmptyRequest>("{}").is_ok());
+    }
+
+    // Fails to compile when a field of either type has no counterpart.
+    impl From<&PaymentMethodParams> for PaymentMethodRequest {
+        fn from(params: &PaymentMethodParams) -> Self {
+            match params {
+                PaymentMethodParams::Card {
+                    card_number: _,
+                    expiry_month,
+                    expiry_year,
+                    cvv: _,
+                    cardholder_name,
+                } => Self::Card {
+                    card_number: String::new(),
+                    expiry_month: expiry_month.clone(),
+                    expiry_year: expiry_year.clone(),
+                    cvv: String::new(),
+                    cardholder_name: cardholder_name.clone(),
+                },
+                PaymentMethodParams::BankAccount {
+                    account_number: _,
+                    routing_number: _,
+                    account_type,
+                    account_holder_name,
+                } => Self::BankAccount {
+                    account_number: String::new(),
+                    routing_number: String::new(),
+                    account_type: account_type.clone(),
+                    account_holder_name: account_holder_name.clone(),
+                },
+                PaymentMethodParams::DigitalWallet {
+                    wallet_type,
+                    wallet_token: _,
+                    account_holder_name,
+                } => Self::DigitalWallet {
+                    wallet_type: wallet_type.clone(),
+                    wallet_token: String::new(),
+                    account_holder_name: account_holder_name.clone(),
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn test_payment_schema_type_covers_the_library_type() {
+        let json = serde_json::json!({"type": "digital_wallet", "wallet_type": "apple_pay",
+            "wallet_token": uuid::Uuid::new_v4(), "account_holder_name": "Bob"});
+        let params: PaymentMethodParams = serde_json::from_value(json).unwrap();
+
+        assert!(matches!(
+            PaymentMethodRequest::from(&params),
+            PaymentMethodRequest::DigitalWallet { .. }
+        ));
+    }
+
+    #[test]
+    fn test_payment_argument_errors_do_not_echo_payment_values() {
+        let number = uuid::Uuid::new_v4().as_u128().to_string();
+        for method in [serde_json::json!(number), serde_json::json!({"type": number})] {
+            let arguments = serde_json::json!({"merchant_url": "u", "consumer_id": "c",
+                "order_id": "o", "merchant_public_key_pem": "k", "payment_method": method});
+
+            let error = serde_json::from_value::<ProcessPaymentRequest>(arguments).unwrap_err();
+
+            assert!(!error.to_string().contains(&number), "{error}");
+        }
     }
 }

@@ -9,7 +9,7 @@ use crate::{
     mcp::models,
     merchant::{
         ConfigurableEndpointResolver, ConfigurableFieldMapper, EndpointResolver, FieldMapper,
-        MerchantApi, MerchantAuth, MerchantConfig,
+        MerchantApi, MerchantAuth, MerchantConfig, config::AuthSource,
     },
 };
 
@@ -20,6 +20,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct DefaultMerchant {
     config: MerchantConfig,
+    auth: Option<AuthSource>,
     endpoint_resolver: ConfigurableEndpointResolver,
     field_mapper: ConfigurableFieldMapper,
 }
@@ -78,7 +79,8 @@ impl DefaultMerchant {
     fn from_validated(config: MerchantConfig) -> Self {
         let endpoint_resolver = ConfigurableEndpointResolver::new(&config.endpoints);
         let field_mapper = ConfigurableFieldMapper::new(&config.field_mappings);
-        Self { config, endpoint_resolver, field_mapper }
+        let auth = config.auth.as_ref().map(AuthSource::from);
+        Self { config, auth, endpoint_resolver, field_mapper }
     }
 
     /// Returns the merchant configuration.
@@ -111,8 +113,8 @@ impl MerchantApi for DefaultMerchant {
     }
 
     fn auth_config(&self) -> Option<MerchantAuth<'_>> {
-        let auth = self.config.auth.as_ref()?;
-        Some(MerchantAuth::new(auth, &self.config.base_url))
+        let source = self.auth.as_ref()?;
+        Some(MerchantAuth::new(source, &self.config.base_url))
     }
 
     // Conversion is identity for default merchant
@@ -282,8 +284,7 @@ mod tests {
             transaction_id: "txn-abc".to_owned(),
             status: models::PaymentStatus::Approved,
             order_id: "order-789".to_owned(),
-            amount: Decimal::new(11350, 2),
-            currency: "USD".parse().unwrap(),
+            amount: models::Money::new(Decimal::new(11350, 2), "USD".parse().unwrap()),
             message: Some("Payment successful".to_owned()),
         };
         let result = merchant.to_standard_payment(payment.clone()).unwrap();

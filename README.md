@@ -62,7 +62,7 @@ All merchant tools share one rate limit of 10 calls per second with a burst of 5
 
 ### Merchant Credentials
 
-If a merchant requires an API key or bearer token, describe it in a TOML file. The file names the environment variable that holds the secret, not the secret itself:
+If a merchant requires an API key, a bearer token or OAuth2, describe it in a TOML file. The file names the environment variable that holds the secret, not the secret itself:
 
 ```toml
 name = "My Merchant"
@@ -82,6 +82,30 @@ List the file in `TAP_MERCHANT_CONFIGS` and set `MERCHANT_API_KEY` in the server
 - Variable names starting with `TAP_` are reserved for the server's own settings and are rejected.
 
 The server tools take only credentials from these files. Custom endpoints, field mappings and pagination do not change the requests the tools send.
+
+#### OAuth2 Client Credentials
+
+For a merchant that issues tokens with the OAuth2 client credentials grant:
+
+```toml
+name = "My Merchant"
+base_url = "https://api.merchant.com"
+
+[auth]
+type = "oauth2_client_credentials"
+token_url = "https://auth.merchant.com/oauth/token"
+client_id = "your-client-id"
+client_secret_env = "MERCHANT_CLIENT_SECRET"
+scope = "read write"      # optional, space-separated
+```
+
+Set `MERCHANT_CLIENT_SECRET` in the server environment. The bridge fetches a token from `token_url` and sends it as `Authorization: Bearer`.
+
+- `token_url` follows the same rules as `base_url`: remote HTTPS, unless the loopback exception below applies. It may be on a different origin.
+- The client authenticates to the token endpoint with HTTP Basic. Sending the secret in the request body (`client_secret_post`) and refresh tokens are not supported.
+- A token is reused until 60 seconds before it expires. If the response has no `expires_in`, or it is 60 or less, every call fetches a new token.
+- If the merchant answers 401, the token is dropped and the next call fetches a new one. The failed call is not repeated.
+- If the token endpoint fails, the call fails and nothing is sent to the merchant.
 
 ### Signing Key
 
@@ -340,6 +364,8 @@ type = "api_key"
 header = "X-API-Key"
 env_var = "MERCHANT_API_KEY"  # type = "bearer" needs only env_var
 ```
+
+For OAuth2, use `type = "oauth2_client_credentials"` as shown in [OAuth2 Client Credentials](#oauth2-client-credentials).
 
 `[auth]` applies to every request the `mcp` functions send for this merchant. The credentials are sent only to the origin of the configured `base_url`, and error excerpts are withheld for authenticated requests.
 

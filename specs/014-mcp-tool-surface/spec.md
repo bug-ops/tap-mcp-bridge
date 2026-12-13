@@ -50,12 +50,14 @@ implemented exactly once.
 | `Product` / `ProductVariant` / `ProductCatalog` | Standard catalog wire format | merchant-agnostic; the tools parse merchant responses directly into this shape |
 | `CartItem` / `CartState` | Standard cart wire format | same conversion pattern |
 | `Order` / `OrderLineItem` / `OrderStatus` / `Address` | Standard order wire format | `OrderStatus` is an enum |
-| `PaymentResult` / `PaymentStatus` | Standard payment result | `PaymentStatus` is an enum |
+| `PaymentResult` / `PaymentStatus` | Standard payment result | `amount: Money` (JSON keeps separate `amount` and `currency`); `PaymentStatus` is an enum |
 | `ConsumerContext` | Consumer location and device data sent in the ACRO | flattened into the parameters of calls that send an ACRO |
 | `CurrencyCode` | Validated currency type | three ASCII letters in any case, normalized to uppercase |
+| `Money` | Amount paired with its currency, private fields | used by `PaymentResult`, proration previews and line items, usage summaries and metric charges, `calculate_credit`, `calculate_charge`; cart, order and product amounts are not paired |
+| `PaymentMethodParams` | Payment method supplied by the caller | card number, CVV, account number, routing number and wallet token are `secrecy::SecretString` |
 | `PlanId` / `SubscriptionId` | Validated newtype IDs (non-empty, ≤64 chars) | constructed only via `::new()` |
 | `Subscription<State>` | Typestate-pattern subscription; `State ∈ {Trial, Active, Paused, PastDue, Canceled, Expired}` | consuming transition methods return the next state type, making illegal transitions a compile error |
-| `PricingModel` | Flat / Tiered / PerSeat / Usage / Hybrid pricing | `minimum_price() -> Decimal` |
+| `PricingModel` | Flat / Tiered / PerSeat / Usage / Hybrid pricing | `minimum_price() -> Result<Decimal>`; `SubscriptionPlan::minimum_price() -> Result<Money>` |
 
 ## 3. Functional Requirements
 
@@ -81,6 +83,9 @@ implemented exactly once.
 | FR-18 | WHEN a POST, PUT or DELETE sent to the merchant fails with an unknown effect THE SYSTEM SHALL return `BridgeError::OutcomeUnknown` with the `WriteMethod` and the underlying error, whose message it includes ([[016-transport-layer]] FR-12); a failure of credential resolution before sending is not reclassified | must |
 | FR-19 | WHEN `get_products` sends or reads the catalog page size THE SYSTEM SHALL use `per_page`, in the query and in the response | must |
 | FR-20 | THE SYSTEM SHALL build every tool path from the standard TAP conventions; no tool applies the merchant's `endpoint_resolver()`, `field_mapper()`, transformers or `to_standard_*` conversions, so a merchant configuration contributes only credentials | must |
+| FR-21 | WHEN `Money::checked_add` or `checked_sub` combines different currencies THE SYSTEM SHALL return `BridgeError::CurrencyMismatch`; an overflow, including in `minimum_price`, SHALL return `BridgeError::InvalidInput` | must |
+| FR-22 | WHEN a proration preview or usage summary holding more than one currency is serialized THE SYSTEM SHALL fail; `MetricUsage` and `ProrationLineItem` have no serde implementation of their own | must |
+| FR-23 | WHEN a `payment_method` value of the wrong shape is deserialized THE SYSTEM SHALL fail with one fixed message that contains no part of the input | must |
 
 ## 4. Non-Functional Requirements
 
@@ -116,7 +121,7 @@ implemented exactly once.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363); a write answered with 3xx is reported as a rejection although its effect is unknown (#376); request spans and retry warnings record the consumer id and the full query (#378).
+Open gaps tracked as issues: only the sent consumer context is masked in echoed request fields (#367); a write answered with 3xx is reported as a rejection although its effect is unknown (#376); request spans and retry warnings record the consumer id and the full query (#378).
 
 ## 8. See Also
 

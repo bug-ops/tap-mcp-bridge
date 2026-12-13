@@ -236,6 +236,17 @@ fn handle_checkout_result(result: Result<tap_mcp_bridge::mcp::CheckoutResult, Br
             eprintln!("   → Retry: Do not repeat the request");
         }
 
+        // The merchant request was never sent
+        Err(BridgeError::TokenEndpoint { failure }) => {
+            eprintln!("   ✗ No OAuth2 token: {failure}");
+            eprintln!("   → Fix: Check the merchant's [auth] settings and token endpoint");
+        }
+
+        Err(BridgeError::CurrencyMismatch { left, right }) => {
+            eprintln!("   ✗ Amounts in {} and {} were combined", left.as_str(), right.as_str());
+            eprintln!("   → Fix: Convert to one currency before the calculation");
+        }
+
         // Security errors
         Err(BridgeError::ReplayAttack) => {
             eprintln!("   ✗ Replay attack detected");

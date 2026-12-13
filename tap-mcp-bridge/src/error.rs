@@ -26,7 +26,7 @@
 
 use thiserror::Error;
 
-use crate::transport::WriteMethod;
+use crate::{mcp::models::CurrencyCode, transport::WriteMethod};
 
 /// Result type alias for bridge operations.
 ///
@@ -414,6 +414,82 @@ pub enum BridgeError {
         /// Failure that hid the outcome.
         source: Box<BridgeError>,
     },
+
+    /// The `OAuth2` token endpoint of a merchant gave no usable token.
+    ///
+    /// The merchant request was not sent. Neither the response body nor a credential is carried.
+    ///
+    /// # Recovery
+    ///
+    /// Check the merchant's `[auth]` settings and the token endpoint. The call itself changed
+    /// nothing at the merchant.
+    #[error("token endpoint request failed: {failure}")]
+    TokenEndpoint {
+        /// Why no token was obtained.
+        failure: TokenFailure,
+    },
+
+    /// Amounts in different currencies were combined.
+    #[error("currency mismatch: {} and {}", .left.as_str(), .right.as_str())]
+    CurrencyMismatch {
+        /// Currency of the left operand.
+        left: CurrencyCode,
+        /// Currency of the right operand.
+        right: CurrencyCode,
+    },
+}
+
+/// Why a token endpoint gave no usable token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TokenFailure {
+    /// The endpoint could not be reached or did not answer in time.
+    #[error("the endpoint could not be reached")]
+    Transport,
+    /// The endpoint answered with a status other than success. Redirects are not followed.
+    #[error("the endpoint answered with status {0}")]
+    Status(NonSuccessStatus),
+    /// The response is not a usable token response.
+    #[error("the response is not a usable token response")]
+    Malformed,
+    /// The issued token is not a bearer token.
+    #[error("the issued token is not a bearer token")]
+    NotBearer,
+}
+
+/// An HTTP status code outside the success range.
+///
+/// # Examples
+///
+/// ```
+/// use tap_mcp_bridge::error::NonSuccessStatus;
+///
+/// assert_eq!(NonSuccessStatus::try_from(401).map(u16::from).ok(), Some(401));
+/// assert!(NonSuccessStatus::try_from(200).is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonSuccessStatus(u16);
+
+impl TryFrom<u16> for NonSuccessStatus {
+    type Error = BridgeError;
+
+    fn try_from(status: u16) -> Result<Self> {
+        if (200..300).contains(&status) {
+            return Err(BridgeError::InvalidInput(format!("{status} is a success status")));
+        }
+        Ok(Self(status))
+    }
+}
+
+impl From<NonSuccessStatus> for u16 {
+    fn from(status: NonSuccessStatus) -> Self {
+        status.0
+    }
+}
+
+impl std::fmt::Display for NonSuccessStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[cfg(test)]

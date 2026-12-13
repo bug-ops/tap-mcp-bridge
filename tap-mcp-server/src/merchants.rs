@@ -69,6 +69,7 @@ impl MerchantRegistry {
             let auth = match merchant.config().auth {
                 Some(AuthConfig::ApiKey { .. }) => "api_key",
                 Some(AuthConfig::Bearer { .. }) => "bearer",
+                Some(AuthConfig::OAuth2ClientCredentials { .. }) => "oauth2_client_credentials",
                 None => "none",
             };
             info!(origin = %origin, auth, "merchant configuration loaded");

@@ -46,7 +46,7 @@ checkout = "/checkout"
 # items = "items"
 
 # Authentication (optional)
-# Supported types: api_key, bearer
+# Supported types: api_key, bearer, oauth2_client_credentials
 # Environment variable names starting with TAP_ are reserved and rejected.
 
 # Example: API Key authentication
@@ -59,3 +59,13 @@ checkout = "/checkout"
 # [auth]
 # type = "bearer"
 # env_var = "MERCHANT_TOKEN"
+
+# Example: OAuth2 client credentials. The bridge fetches a bearer token from token_url,
+# keeps it until 60 seconds before it expires and reads the client secret from the
+# environment. scope is optional and may name several space-separated scopes.
+#   [auth]
+#   type = "oauth2_client_credentials"
+#   token_url = "https://auth.example.com/oauth/token"
+#   client_id = "merchant-client-id"
+#   client_secret_env = "MERCHANT_CLIENT_SECRET"
+#   scope = "read write"

@@ -190,7 +190,7 @@ fn test_merchant_identity_conversions() {
     use chrono::Utc;
     use rust_decimal::Decimal;
     use tap_mcp_bridge::mcp::models::{
-        Address, CartState, Order, OrderStatus, PaymentResult, PaymentStatus, Product,
+        Address, CartState, Money, Order, OrderStatus, PaymentResult, PaymentStatus, Product,
         ProductCatalog,
     };
 
@@ -263,8 +263,7 @@ fn test_merchant_identity_conversions() {
         transaction_id: "txn-abc".to_owned(),
         status: PaymentStatus::Approved,
         order_id: "order-789".to_owned(),
-        amount: Decimal::new(11350, 2),
-        currency: "USD".parse().unwrap(),
+        amount: Money::new(Decimal::new(11350, 2), "USD".parse().unwrap()),
         message: Some("Payment successful".to_owned()),
     };
     let converted = merchant
