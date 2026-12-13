@@ -103,7 +103,7 @@ fn test_debug_of_payment_parameters_shows_no_secret() {
         .expect("payment params");
         for debug in [format!("{parsed:?}"), format!("{params:#?}")] {
             for secret in &secrets {
-                assert!(!debug.contains(secret.as_str()), "{debug}");
+                assert!(!debug.contains(secret.as_str()), "Debug exposes a payment secret");
             }
         }
     }

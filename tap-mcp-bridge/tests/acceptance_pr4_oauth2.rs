@@ -266,7 +266,7 @@ fn test_token_request_follows_client_credentials_with_basic_authentication() {
         let decoded = String::from_utf8(decoded).expect("ascii");
         let (id, secret) = decoded.split_once(':').expect("id:secret");
         let plain = |encoded: &str| form(&format!("v={encoded}"))[0].1.clone();
-        assert!(!id.contains(' ') && !secret.contains(' '), "form-encoded: {id}");
+        assert!(!id.contains(' ') && !secret.contains(' '), "credentials are not form-encoded");
         assert_eq!(plain(id), CLIENT_ID);
         assert_eq!(plain(secret), client_secret());
     }
@@ -291,7 +291,10 @@ fn test_token_is_sent_only_to_the_merchant_and_the_secret_only_to_the_token_endp
         assert!(!all.contains(&client_secret()), "client secret sent to the merchant");
     }
     let debug = format!("{merchant:?}");
-    assert!(!debug.contains(&token) && !debug.contains(&client_secret()), "{debug}");
+    assert!(
+        !debug.contains(&token) && !debug.contains(&client_secret()),
+        "Debug exposes a credential"
+    );
 }
 
 #[test]
@@ -435,8 +438,8 @@ async fn assert_token_failure(tokens: &Server, expected: TokenFailure, forbidden
         );
         assert!(!is_retryable(&error), "{error:?}");
         for text in [error.to_string(), format!("{error:?}")] {
-            assert!(!text.contains(forbidden), "{text}");
-            assert!(!text.contains(&client_secret()), "{text}");
+            assert!(!text.contains(forbidden), "the error echoes the token response");
+            assert!(!text.contains(&client_secret()), "the error exposes the client secret");
         }
     }
     assert!(server.requests().is_empty(), "no merchant request without a token");

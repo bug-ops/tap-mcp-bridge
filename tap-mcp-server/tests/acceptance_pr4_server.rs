@@ -232,7 +232,10 @@ fn test_server_fetches_one_oauth2_token_for_all_tool_calls() {
     let mut server = Server::start(&[&path], &[(CLIENT_SECRET, &secret)]);
     for tool in ["get_cart", "browse_merchant", "get_products"] {
         let response = server.call(tool, &merchant.url);
-        assert!(!response.contains(&token) && !response.contains(&secret), "{response}");
+        assert!(
+            !response.contains(&token) && !response.contains(&secret),
+            "{tool} exposes a credential"
+        );
     }
     assert_eq!(tokens.authorizations().len(), 1, "one token request");
     assert_eq!(merchant.authorizations(), vec![Some(format!("Bearer {token}")); 3]);
