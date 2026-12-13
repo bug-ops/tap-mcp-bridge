@@ -27,7 +27,7 @@ Living index of specs under `specs/`. Two categories of spec live here:
 | [008](008-replay-cache-lru-eviction/spec.md) | `TapVerifier`'s LRU eviction creates a replay-protection bypass | P2 | Resolved (#155, Position B from spec) | Cycle 20, 2026-05-01 |
 | [009](009-rsa-pss-signing-support/spec.md) | `tap-mcp-bridge` signs exclusively with Ed25519; official TAP reference agent also supports RSA-PSS-SHA256 | P2 | Draft | Cycle 26, 2026-08-08 |
 | [010](010-ap2-x402-landscape-tracking/spec.md) | Track Google Agent Payments Protocol (AP2) and its x402 crypto-payment extension as an emerging parallel standard to Visa TAP | P4 | Open — tracking | Cycle 26, 2026-08-08 |
-| [011](011-process-payment-acro-wire-contract/spec.md) | `process_payment` discards ACRO/ID-token signature; ACRO has no wire slot for any body-bearing TAP request (resolves #239) | P1 | Draft | Cycle 27, 2026-08-08 |
+| [011](011-process-payment-acro-wire-contract/spec.md) | `process_payment` discards ACRO/ID-token signature; ACRO has no wire slot for any body-bearing TAP request (resolves #239) | P1 | Resolved (#239, #242) | Cycle 27, 2026-08-08 |
 
 Note: #149 (TAP_AGENT_DIRECTORY validator gaps) had no separate spec — the issue body covered it. Closed by #152 in cycle 21.
 
@@ -37,15 +37,20 @@ Note: #150 (TOML validator bundle) had no separate spec — issue body covered t
 
 | Spec | Subsystem | Status | Discovered |
 |------|-----------|--------|-----------|
-| [012](012-tap-protocol-implementation/spec.md) | `tap` — RFC 9421 signatures, JWK/JWT, ACRO/APC | Documented (as-built) | Specs migration, 2026-08-08 |
-| [013](013-jwe-encryption/spec.md) | `jwe` — RFC 7516 compact serialization for APC | Documented (as-built) | Specs migration, 2026-08-08 |
-| [014](014-mcp-tool-surface/spec.md) | `mcp` — TAP operations exposed as callable tools | Documented (as-built) | Specs migration, 2026-08-08 |
-| [015](015-merchant-abstraction/spec.md) | `merchant` — `MerchantApi` abstraction + TOML config | Documented (as-built) | Specs migration, 2026-08-08 |
-| [016](016-transport-layer/spec.md) | `transport` — sealed HTTP transport abstraction | Documented (as-built) | Specs migration, 2026-08-08 |
-| [017](017-reliability-patterns/spec.md) | `reliability` — retry with backoff, circuit breaker | Documented (as-built) | Specs migration, 2026-08-08 |
-| [018](018-security-hardening/spec.md) | `security` — rate limiting, audit logging | Documented (as-built) | Specs migration, 2026-08-08 |
-| [019](019-observability/spec.md) | `observability` — logging, health checks, metrics (`tap-mcp-server`) | Documented (as-built; metrics unwired) | Specs migration, 2026-08-08 |
-| [020](020-tap-mcp-server-binary/spec.md) | `tap-mcp-server` — MCP stdio server binary | Documented (as-built) | Specs migration, 2026-08-08 |
+| [012](012-tap-protocol-implementation/spec.md) | `tap` — RFC 9421 signatures, JWK/JWT, ACRO/APC | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [013](013-jwe-encryption/spec.md) | `jwe` — RFC 7516 compact serialization for APC | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [014](014-mcp-tool-surface/spec.md) | `mcp` — TAP operations exposed as callable tools | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [015](015-merchant-abstraction/spec.md) | `merchant` — `MerchantApi` abstraction + TOML config | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [016](016-transport-layer/spec.md) | `transport` — sealed HTTP transport abstraction | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [017](017-reliability-patterns/spec.md) | `reliability` — retry with backoff, circuit breaker | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [018](018-security-hardening/spec.md) | `security` — rate limiting, audit logging | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [019](019-observability/spec.md) | `observability` — logging, health checks, metrics (`tap-mcp-server`) | Documented (as-built; metrics unwired; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [020](020-tap-mcp-server-binary/spec.md) | `tap-mcp-server` — MCP stdio server binary | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+
+Changes to a spec are recorded as deltas under its `changes/archive/`
+directory. The hardening batch of 2026-12-13 updated 011-020; its open gaps are
+tracked as #347-#368 and listed in the affected specs. The workspace MSRV is
+Rust 1.96.
 
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged

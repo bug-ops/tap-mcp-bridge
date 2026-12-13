@@ -1,6 +1,6 @@
 # Spec 018 — `security` Subsystem: Rate Limiting and Audit Logging
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -56,9 +56,11 @@ logging path for security events.
 | FR-1 | WHEN `RateLimiter::acquire` is called and no tokens are available THE SYSTEM SHALL return `Err(RateLimitExceeded)` without blocking; WHEN `acquire_blocking` is called under the same condition THE SYSTEM SHALL wait until a token becomes available | must |
 | FR-2 | WHEN `KeyedRateLimiter::acquire(key)` is called for a key not yet tracked THE SYSTEM SHALL create a fresh bucket for that key, evicting the least-recently-used tracked key if the configured capacity is exceeded | must |
 | FR-3 | WHEN an `AuditEvent` is constructed with a consumer ID THE SYSTEM SHALL recommend (via `redact_consumer_id`) pre-redaction before attaching it to `AuditDetails` | should |
-| FR-4 | WHEN `redact_sensitive` processes a string containing card numbers, CVV, or SSN-shaped data THE SYSTEM SHALL redact it before it reaches an audit log entry | must |
+| FR-4 | WHEN `redact_sensitive` processes any string containing card numbers, CVV, or SSN-shaped data THE SYSTEM SHALL redact it without panicking | must |
 | FR-5 | WHEN a rate limit is exceeded THE SYSTEM SHALL itself emit an audit event (`RateLimitExceeded` `AuditEventType`), so rate-limit hits are forensically visible | should |
 | FR-6 | THE SYSTEM SHALL write audit logs to a separate `tracing` target from general application logs, allowing independent filtering | must |
+| FR-7 | WHEN `redact_consumer_id` receives any string THE SYSTEM SHALL mask it, keeping the last 4 characters of a longer identifier and dropping the prefix when keeping it would hide nothing (`abc-1234` becomes `****1234`) | must |
+| FR-8 | WHEN the `process_payment` MCP tool is called THE SYSTEM SHALL apply rate limiting before processing the payment | must |
 
 ## 4. Non-Functional Requirements
 
@@ -93,6 +95,8 @@ logging path for security events.
 ## 7. Open Questions
 
 - `[NEEDS CLARIFICATION: should AuditEvent's consumer_id field require pre-redacted input at the type level (e.g. a RedactedConsumerId newtype) rather than relying on callers to remember to call redact_consumer_id? Current FR-3 is a "should", not enforced by the type system.]`
+
+Open gap tracked as an issue: merchant tools other than `process_payment` have no rate limit (#353).
 
 ## 8. See Also
 

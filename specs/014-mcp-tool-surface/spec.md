@@ -1,6 +1,6 @@
 # Spec 014 — `mcp` Subsystem: TAP Operations Exposed as Callable Tools
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -30,9 +30,9 @@ plus a `Params` struct and returns a typed `Result`.
 
 Every commerce operation the bridge supports (legacy checkout/browse, catalog,
 cart, orders, payment, subscription lifecycle) is reachable through one
-consistent function-per-operation shape, sharing two executor primitives
-(`execute_tap_request_with_acro`, `execute_tap_request_with_custom_nonce`) so
-that TAP signing and HTTP request construction are implemented exactly once.
+consistent function-per-operation shape, sharing one crate-private executor
+(`execute_tap_request`) so that TAP signing and HTTP request construction are
+implemented exactly once.
 
 ### Out of Scope
 
@@ -51,6 +51,8 @@ that TAP signing and HTTP request construction are implemented exactly once.
 | `CartItem` / `CartState` | Standard cart wire format | same conversion pattern |
 | `Order` / `OrderLineItem` / `OrderStatus` / `Address` | Standard order wire format | `OrderStatus` is an enum |
 | `PaymentResult` / `PaymentStatus` | Standard payment result | `PaymentStatus` is an enum |
+| `ConsumerContext` | Consumer location and device data sent in the ACRO | flattened into the parameters of calls that send an ACRO |
+| `CurrencyCode` | Validated currency type | three ASCII letters in any case, normalized to uppercase |
 | `PlanId` / `SubscriptionId` | Validated newtype IDs (non-empty, ≤64 chars) | constructed only via `::new()` |
 | `Subscription<State>` | Typestate-pattern subscription; `State ∈ {Trial, Active, Paused, PastDue, Canceled, Expired}` | consuming transition methods return the next state type, making illegal transitions a compile error |
 | `PricingModel` | Flat / Tiered / PerSeat / Usage / Hybrid pricing | `minimum_price() -> Decimal` |
@@ -59,23 +61,31 @@ that TAP signing and HTTP request construction are implemented exactly once.
 
 | ID | Requirement | Priority |
 |----|------------|----------|
-| FR-1 | WHEN any tool function in this module sends an HTTP request THE SYSTEM SHALL route it through exactly one of the two executors in `http.rs` (`execute_tap_request_with_acro` or `execute_tap_request_with_custom_nonce`) rather than constructing requests ad hoc | must |
-| FR-2 | WHEN `execute_tap_request_with_acro` is called with `request_body = Some(_)` THE SYSTEM SHALL send `request_body` as the wire body and SHALL NOT transmit the generated ACRO object; WHEN called with `request_body = None` THE SYSTEM SHALL serialize the ACRO object itself as the entire wire body | must |
-| FR-3 | WHEN `payment::process_payment` executes THE SYSTEM SHALL use `execute_tap_request_with_custom_nonce` so that the APC nonce and the HTTP signature nonce are identical | must |
+| FR-1 | WHEN any tool function in this module sends an HTTP request THE SYSTEM SHALL route it through the single executor in `mcp/http.rs` and its shared client rather than constructing requests ad hoc | must |
+| FR-2 | WHEN a call has no operation payload of its own THE SYSTEM SHALL send the ACRO as the body; WHEN it has one THE SYSTEM SHALL send that payload and SHALL NOT generate an ACRO or ID token | must |
+| FR-3 | WHEN a call embeds an APC (`process_payment`, `create_subscription` with a payment method, `update_payment_method`) THE SYSTEM SHALL sign the request with the APC nonce; WHEN a call sends an ACRO THE SYSTEM SHALL use one nonce for the ID token, ACRO and signature | must |
 | FR-4 | WHEN any path segment supplied to an executor contains a `.` or `..` component THE SYSTEM SHALL reject the call via `reject_path_traversal` before constructing the request | must |
 | FR-5 | WHEN an HTTP response with a 3xx status is received by the shared `reqwest::Client` (built via `create_http_client`) THE SYSTEM SHALL NOT follow it (`Policy::none()`) — the response is surfaced as-is to the caller | must |
 | FR-6 | WHEN `validate_consumer_id` receives a consumer ID THE SYSTEM SHALL reject it unless non-empty, ≤64 characters, and composed only of alphanumerics, `-`, and `_` | must |
 | FR-7 | WHEN `parse_merchant_url` receives a merchant URL THE SYSTEM SHALL require HTTPS, EXCEPT WHEN the `TAP_ALLOW_LOOPBACK` environment variable is set to `1`, in which case `http://localhost` and `http://127.0.0.1` are also accepted | must |
 | FR-8 | WHEN a `Subscription<State>` transition method is called on a state that does not define that transition THE SYSTEM SHALL fail to compile (no runtime state-transition validation is needed for statically-known transitions) | must |
+| FR-9 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` carrying the status and an excerpt of at most 512 bytes, with card numbers, CVV, SSN, JWT-shaped tokens and the sent IP address, postal code and user agent masked and control characters removed, and SHALL label the excerpt as untrusted merchant output | must |
+| FR-10 | WHEN a request carried merchant credentials THE SYSTEM SHALL NOT read or quote the error body | must |
+| FR-11 | WHEN a response body exceeds 4 MiB THE SYSTEM SHALL fail with `BridgeError::ResponseTooLarge` | must |
+| FR-12 | WHEN a non-GET request is answered 2xx with a response that cannot be read or parsed THE SYSTEM SHALL return the non-retryable `BridgeError::AcceptedResponseUnreadable` | must |
+| FR-13 | WHEN `checkout_with_tap` or `browse_merchant` receives a 2xx THE SYSTEM SHALL report success without reading the body | must |
+| FR-14 | WHEN a 2xx response to a read cannot be parsed THE SYSTEM SHALL report only the error kind and position, never response values | must |
+| FR-15 | WHEN a call is a GET that sends an ACRO THE SYSTEM SHALL retry transient failures behind a per-origin circuit breaker ([[017-reliability-patterns]]); no other call is retried | must |
+| FR-16 | WHEN `get_products_with` or `get_product_with` is used with a merchant that configures authentication THE SYSTEM SHALL attach the credentials as defined in [[015-merchant-abstraction]] | must |
 
 ## 4. Non-Functional Requirements
 
 | ID | Category | Requirement |
 |----|----------|-------------|
 | NFR-1 | Security | `TAP_ALLOW_LOOPBACK=1` is a documented escape hatch for local testing; it must never be set in production merchant integrations. This is flagged in `.claude/rules/continuous-improvement.md` § Security Audit Depth as an item requiring continued scrutiny |
-| NFR-2 | Consistency | All 12+ tool functions (`checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`, `process_payment_rate_limited`, plus 11 subscription tools) follow the identical `async fn(&TapSigner, Params) -> Result<T>` shape |
+| NFR-2 | Consistency | All tool functions (`checkout_with_tap`, `browse_merchant`, `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`, `process_payment_rate_limited`, plus the subscription tools) follow the `async fn(&TapSigner, Params) -> Result<T>` shape |
 | NFR-3 | Testability | Inline `#[cfg(test)]` modules exist per file across `mcp/` and `mcp/subscriptions/` |
-| NFR-4 | Duplication | `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` share substantial logic (nonce handling, ACRO generation, header construction); issue #240 tracks deduplicating them into a shared executor — this spec documents the current pre-deduplication state |
+| NFR-4 | Performance | One `reqwest::Client` is shared by all tools; HTTP/2 is negotiated by ALPN, without prior knowledge |
 
 ## 5. Edge Cases and Error Handling
 
@@ -84,17 +94,16 @@ that TAP signing and HTTP request construction are implemented exactly once.
 | Search/query parameter exceeds `MAX_SEARCH_PARAM_LENGTH` (256 chars) | Rejected by `validate_search_param` before the request is sent |
 | Search parameter contains a NUL byte or non-graphic character | Rejected by `validate_search_param` |
 | Base URL has a trailing slash and path starts with `/` | `compose_request_url` avoids the resulting double-slash |
-| Merchant responds with a non-2xx status | Surfaced as `BridgeError::MerchantError`, never silently retried inside this module (retry is a caller/`reliability` concern) |
-| `process_payment` receives ACRO-context fields (`country_code`, `zip`, etc.) | Per [[011-process-payment-acro-wire-contract]], these are currently signed into an ACRO that is generated but never transmitted for this call path — tracked as a known defect in that spec, not restated as correct behavior here |
+| Merchant responds with a non-2xx status | `BridgeError::MerchantStatus` (FR-9, FR-10); a 5xx on a retried GET is retried |
+| `process_payment` parameters | Carry no consumer context; no ACRO or ID token is generated ([[011-process-payment-acro-wire-contract]]) |
 
 ## 6. Agent Boundaries
 
 ### Always (without asking)
 - Add new tool functions following the existing `async fn(&TapSigner, Params) -> Result<T>` shape
-- Route new HTTP calls through the existing executors in `http.rs`, not a new ad hoc client
+- Route new HTTP calls through `execute_tap_request`, not a new ad hoc client
 
 ### Ask First
-- Deduplicating `execute_tap_request_with_acro` / `execute_tap_request_with_custom_nonce` (issue #240) — significant refactor touching every call site
 - Changing `TAP_ALLOW_LOOPBACK` semantics or default
 
 ### Never
@@ -103,7 +112,7 @@ that TAP signing and HTTP request construction are implemented exactly once.
 
 ## 7. Open Questions
 
-- `[NEEDS CLARIFICATION: is issue #240's executor deduplication scheduled, and should it be coordinated with the FR-5 follow-up from spec 011 (extending the ACRO-discard fix to add_to_cart/update_cart_item/remove_from_cart/subscription mutations)?]`
+Open gaps tracked as issues: merchant authentication reaches only product requests (#350); the request signature does not match the sent request for non-default ports, query strings and base paths (#349); the product catalog is read with `perPage` (#356); tools other than `process_payment` have no rate limit (#353); only the sent consumer context is masked in echoed request fields (#367); money amounts and currencies are not paired in a type (#363).
 
 ## 8. See Also
 

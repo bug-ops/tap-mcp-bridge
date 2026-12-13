@@ -1,6 +1,6 @@
 # Spec 015 — `merchant` Subsystem: Merchant API Abstraction and TOML Configuration
 
-**Status**: Documented (as-built)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -46,11 +46,12 @@ attack patterns before use.
 
 | Entity | Description | Key Attributes |
 |--------|-------------|-----------------|
-| `MerchantApi` (trait) | Central abstraction every merchant integration implements | associated types `ProductCatalog`, `Product`, `CartState`, `Order`, `PaymentResult`; methods `endpoint_resolver()`, `field_mapper()`, optional `request_transformer()`/`response_transformer()`, `to_standard_*` conversions |
+| `MerchantApi` (trait) | Central abstraction every merchant integration implements | associated types `ProductCatalog`, `Product`, `CartState`, `Order`, `PaymentResult`; methods `endpoint_resolver()`, `field_mapper()`, `auth_config() -> Option<MerchantAuth>` (default `None`), optional `request_transformer()`/`response_transformer()`, `to_standard_*` conversions |
 | `EndpointResolver` (trait) | Maps logical operations to concrete paths | `products_endpoint`, `product_endpoint`, `cart_endpoint`, `add_to_cart_endpoint`, `update_cart_item_endpoint`, `remove_cart_item_endpoint`, `create_order_endpoint`, `order_endpoint`, `checkout_endpoint` |
 | `FieldMapper` (trait) | Maps standard field names to merchant-specific ones | `map_request_field`, `map_response_field`, `has_custom_mappings` |
 | `MerchantConfig` | Deserialized TOML root | `name, base_url, api_prefix, endpoints, field_mappings, auth: Option<AuthConfig>, pagination` |
-| `AuthConfig` | Tagged enum for auth scheme | `ApiKey{header,env_var} \| Bearer{env_var} \| OAuth2{token_url,client_id_env,client_secret_env}` |
+| `AuthConfig` | Tagged enum for auth scheme | `ApiKey{header,env_var} \| Bearer{env_var}` |
+| `MerchantAuth` | Configured credentials bound to `base_url`; only the crate constructs it | resolved per request, secret read from `env_var` |
 | `PaginationStyle` | Tagged enum | `PageBased (default) \| OffsetBased \| CursorBased` |
 | `DefaultMerchant` | Standard-TAP `MerchantApi` implementation | `config: MerchantConfig`, `endpoint_resolver: ConfigurableEndpointResolver`, `field_mapper: ConfigurableFieldMapper` |
 
@@ -59,11 +60,17 @@ attack patterns before use.
 | ID | Requirement | Priority |
 |----|------------|----------|
 | FR-1 | WHEN `DefaultMerchant::from_toml` or `::from_file` loads a config THE SYSTEM SHALL call `MerchantConfig::validate()` before returning a usable instance | must |
-| FR-2 | WHEN `base_url` or an OAuth2 `token_url` is validated THE SYSTEM SHALL require HTTPS and SHALL reject loopback hosts (`localhost`, `127.0.0.0/8`, `::1`, IPv4-mapped IPv6 loopback), unspecified addresses (`0.0.0.0`, `::`), userinfo in the URL, and port `0` | must |
+| FR-2 | WHEN `base_url` is validated THE SYSTEM SHALL require HTTPS and SHALL reject loopback hosts (`localhost`, `127.0.0.0/8`, `::1`, IPv4-mapped IPv6 loopback), unspecified addresses (`0.0.0.0`, `::`), userinfo in the URL, and port `0` | must |
 | FR-3 | WHEN an endpoint template is validated THE SYSTEM SHALL reject templates containing `..`, `//`, not starting with `/`, or containing NUL/`?`/`#`/whitespace | must |
 | FR-4 | WHEN a field-mapping name is validated THE SYSTEM SHALL reject empty names, prototype-pollution-shaped names (`__proto__`, `constructor`, `prototype`, `__defineGetter__`, case-insensitively), NUL bytes, and SQL-injection-shaped patterns (`'; drop`, `-- `, `/*`, `*/`) | must |
 | FR-5 | WHEN an auth config env-var name is validated THE SYSTEM SHALL require it start with a letter or underscore and contain only alphanumerics/underscores thereafter; header names SHALL be restricted to the RFC 7230 token subset (alphanumeric, `-`, `_`) | must |
 | FR-6 | WHEN a `MerchantApi` implementor's methods run THE SYSTEM SHALL convert between the merchant's native response shape and the standard wire types defined in [[014-mcp-tool-surface]] via `to_standard_*` methods | must |
+| FR-7 | WHEN a product request is made with a merchant that configures authentication (`get_products_with`, `get_product_with`) THE SYSTEM SHALL attach the API key header or `Authorization: Bearer` value, marked sensitive; no other request type attaches credentials | must |
+| FR-8 | WHEN the secret variable is unset or empty, or its value is not a valid header value, THE SYSTEM SHALL fail the request instead of sending it without authentication | must |
+| FR-9 | WHEN a config has `[auth]` THE SYSTEM SHALL require `base_url` and SHALL release the credentials only to a request URL with the same origin, checking the origin before the secret is read | must |
+| FR-10 | WHEN an API key header name is `Signature`, `Signature-Input`, `Signature-Agent`, `Content-Digest`, `Content-Type`, `Content-Length`, `Host` or `Transfer-Encoding` (any case) THE SYSTEM SHALL reject the config, both at validation and at credential resolution | must |
+| FR-11 | WHEN `DefaultSubscriptionMerchant::auth_config` is called THE SYSTEM SHALL delegate to the base merchant | must |
+| FR-12 | WHEN a merchant response carries a currency THE SYSTEM SHALL parse it as `CurrencyCode` and reject a malformed value | must |
 
 ## 4. Non-Functional Requirements
 
@@ -82,6 +89,8 @@ attack patterns before use.
 | Endpoint template is `/cart/../admin` | Rejected — traversal pattern |
 | Field mapping maps `"total"` → `"__proto__"` | Rejected — prototype-pollution pattern, case-insensitive |
 | Auth env-var name is `"9_TOKEN"` (starts with digit) | Rejected — must start with letter or underscore |
+| `[auth]` without `base_url`, or a request URL of another origin | `MerchantConfigError`; the secret is not read |
+| A TOML file declares OAuth2 authentication | Rejected at load; OAuth2 is not supported (#362) |
 | A merchant's response omits a field the `FieldMapper` expects | Behavior is implementation-specific per `MerchantApi` impl; `DefaultMerchant`'s conversions are the reference behavior, not enforced generically by the trait |
 
 ## 6. Agent Boundaries
@@ -101,6 +110,8 @@ attack patterns before use.
 ## 7. Open Questions
 
 - `[NEEDS CLARIFICATION: is there a plan to support merchant config sources other than local TOML files (e.g. remote-fetched config), and if so, does the current validate()-on-load pattern need to move to validate-on-every-use?]`
+
+Open gaps tracked as issues: authentication reaches only product requests and `tap-mcp-server` loads no merchant config (#350); example TOML files place `pagination` where it is ignored (#351); `DefaultMerchant::with_config` accepts configurations `from_toml` rejects (#352); OAuth2 client-credentials authentication is not available (#362).
 
 ## 8. See Also
 
