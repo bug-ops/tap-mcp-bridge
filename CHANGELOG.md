@@ -16,7 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Card expiry, account type and `currency` fields are typed; malformed values are rejected (#255, #244)
 - OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232)
 - `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251)
-
 - `MerchantApi::auth_config` returns `MerchantAuth`; `[auth]` requires `base_url`, credentials go only to its origin, and errors of authenticated requests carry no merchant excerpt (#232)
 
 ### Added
@@ -30,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Merchant API key and Bearer auth are sent with product requests (#232)
 - The `process_payment` MCP tool is rate limited (#250)
 - Audit log redaction no longer panics, and `redact_consumer_id` masks short identifiers (#241)
-- The circuit breaker opens only on consecutive failures; bodiless GETs are retried behind it, up to about 90 s against a hanging merchant (#251)
+- The circuit breaker opens only on consecutive failures; GETs without a JSON payload are retried behind it, up to about 90 s against a hanging merchant (#251)
 - Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#240)
 - Documentation no longer claims a Prometheus metrics endpoint (#238)
 - Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)

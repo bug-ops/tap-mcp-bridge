@@ -50,6 +50,9 @@ pub trait MerchantApi: Send + Sync {
     ///
     /// `None` means the merchant needs no authentication beyond TAP signatures. The credentials
     /// are only sent to a request URL with the origin of the merchant's configured `base_url`.
+    /// [`MerchantAuth`](crate::merchant::MerchantAuth) has no public constructor, so an
+    /// implementation outside this crate can only return `None` or forward the value of a
+    /// merchant built by this crate, such as [`DefaultMerchant`](crate::DefaultMerchant).
     fn auth_config(&self) -> Option<crate::merchant::MerchantAuth<'_>> {
         None
     }

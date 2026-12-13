@@ -161,7 +161,7 @@ let transport = HttpTransport::with_config(&config)?;
 
 ### Production Features
 
-- **Retry with backoff** — Exponential backoff for transient failures of bodiless `GET` requests; requests that may change merchant state are sent once
+- **Retry with backoff** — Exponential backoff for transient failures of `GET` requests without a JSON payload; requests that may change merchant state are sent once
 - **Circuit breaker** — Per-merchant-origin protection for those `GET` requests
 - **Rate limiting** — Token bucket algorithm for request throttling
 - **Audit logging** — Structured security events with sensitive data redaction
