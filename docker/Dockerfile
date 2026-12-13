@@ -5,7 +5,9 @@ FROM ubuntu:24.04
 
 WORKDIR /app
 
+# Upgrade pulls security fixes published after the base image was built.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

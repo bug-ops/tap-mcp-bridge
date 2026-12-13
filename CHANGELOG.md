@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- All GitHub Actions are pinned to full commit SHAs (#375)
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
 - Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331) (#370)
 - Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257) (#370)
@@ -70,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `rmcp` 2.2.0 → 3.1.0 (#226). MCP 2026-07-28 / SEP-2322 (Multi Round-Trip Requests) changed `ServerHandler::call_tool` to return `CallToolResponse` instead of `CallToolResult`; `TapMcpServer::call_tool` now returns `CallToolResponse` (the tool router's result converts via `From<CallToolResult>`, so individual tool handlers are unaffected). SEP-2549 (list-result caching) added `ttl_ms` and `cache_scope` fields to `ListToolsResult`; `list_tools` now builds it via `ListToolsResult::with_all_items` instead of a manual struct literal
 - Removed the `cargo-deny` advisory ignore for RUSTSEC-2024-0436 (unmaintained `paste` crate) — the crate has left the dependency tree entirely since `rmcp` 3.x switched to `pastey`
+
+### Security
+
+- `cargo deny` bans `ring`, which has no post-quantum support (#375)
+- The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#375)
 
 ## [0.3.3] - 2026-07-29
 
