@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235)
-- Local builds deny warnings; override with `CARGO_BUILD_WARNINGS=warn` (#331)
+- Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331)
 - Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257)
 - Moved the SDD spec archive from the untracked `.local/specs/` working folder to a
   git-tracked top-level `specs/` directory, mirroring the convention used by sibling
