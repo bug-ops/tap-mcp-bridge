@@ -3,7 +3,10 @@
 //! Provides structured audit logging with sensitive data redaction
 //! and unique correlation IDs for tracking requests across operations.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    ops::Range,
+    time::{Duration, SystemTime},
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -283,115 +286,85 @@ pub fn audit_log(event: &AuditEvent) {
 /// assert!(!redacted.contains("1234-5678-9012-3456"));
 /// ```
 #[must_use]
-#[allow(
-    clippy::string_slice,
-    reason = "slicing is safe because we only operate on ASCII character boundaries"
-)]
 pub fn redact_sensitive(input: &str) -> String {
-    let mut result = input.to_owned();
-    let chars: Vec<char> = input.chars().collect();
-
-    // Redact credit card numbers (16 digits with optional separators)
-    // Pattern: DDDD-DDDD-DDDD-DDDD or DDDD DDDD DDDD DDDD or DDDDDDDDDDDDDDDD
-    for i in 0..chars.len() {
-        if i + 18 < chars.len() {
-            // Check for pattern: DDDD-DDDD-DDDD-DDDD
-            if is_digit_sequence(&chars, i, 4)
-                && (chars[i + 4] == '-' || chars[i + 4] == ' ')
-                && is_digit_sequence(&chars, i + 5, 4)
-                && (chars[i + 9] == '-' || chars[i + 9] == ' ')
-                && is_digit_sequence(&chars, i + 10, 4)
-                && (chars[i + 14] == '-' || chars[i + 14] == ' ')
-                && is_digit_sequence(&chars, i + 15, 4)
-            {
-                result = result.replace(&input[i..i + 19], "XXXX-XXXX-XXXX-XXXX");
-            }
-        }
-        if i + 15 < chars.len() {
-            // Check for 16 consecutive digits
-            if is_digit_sequence(&chars, i, 16) {
-                result = result.replace(&input[i..i + 16], "XXXX-XXXX-XXXX-XXXX");
-            }
-        }
-    }
-
-    // Redact CVV/CVC codes (3-4 digits after keywords)
-    let cvv_keywords = ["cvv:", "cvc:", "cvv2:", "cid:", "cvv=", "cvc=", "cvv ", "cvc "];
-    let mut i = 0;
-    while i < result.len() {
-        let result_lower = result[i..].to_lowercase();
-        let mut found_keyword = None;
-
-        for keyword in &cvv_keywords {
-            if result_lower.starts_with(keyword) {
-                found_keyword = Some(keyword.len());
-                break;
-            }
-        }
-
-        if let Some(keyword_len) = found_keyword {
-            let after_keyword = i + keyword_len;
-            if after_keyword < result.len() {
-                let remaining = &result[after_keyword..];
-                let (spaces, digits_start) = {
-                    let mut spaces = 0;
-                    for ch in remaining.chars() {
-                        if ch.is_whitespace() {
-                            spaces += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    (spaces, after_keyword + spaces)
-                };
-
-                if digits_start < result.len() {
-                    let remaining_after_spaces = &result[digits_start..];
-                    let digits: String =
-                        remaining_after_spaces.chars().take_while(char::is_ascii_digit).collect();
-
-                    if digits.len() >= 3 && digits.len() <= 4 {
-                        let original_section = &result[i..digits_start + digits.len()];
-                        let redacted =
-                            format!("{}{}XXX", &result[i..i + keyword_len], " ".repeat(spaces));
-                        result = result.replace(original_section, &redacted);
-                    }
-                }
-            }
-            i += keyword_len;
-        } else {
-            i += 1;
-        }
-    }
-
-    // Redact SSN patterns (XXX-XX-XXXX)
-    for i in 0..chars.len() {
-        if i + 10 < chars.len()
-            && is_digit_sequence(&chars, i, 3)
-            && chars[i + 3] == '-'
-            && is_digit_sequence(&chars, i + 4, 2)
-            && chars[i + 6] == '-'
-            && is_digit_sequence(&chars, i + 7, 4)
-        {
-            result = result.replace(&input[i..i + 11], "XXX-XX-XXXX");
-        }
-    }
-
-    result
+    let cards = mask_shapes(input, &CARD_SHAPES);
+    let ssns = mask_shapes(&cards, &SSN_SHAPES);
+    mask_cvv(&ssns)
 }
 
-/// Helper to check if a character sequence contains only digits.
-fn is_digit_sequence(chars: &[char], start: usize, length: usize) -> bool {
-    if start + length > chars.len() {
-        return false;
+/// Digit layouts to mask: `#` is an ASCII digit, `_` is `-` or a space.
+const CARD_SHAPES: [(&str, &str); 2] = [
+    ("####_####_####_####", "XXXX-XXXX-XXXX-XXXX"),
+    ("################", "XXXX-XXXX-XXXX-XXXX"),
+];
+const SSN_SHAPES: [(&str, &str); 1] = [("###-##-####", "XXX-XX-XXXX")];
+const CVV_KEYWORDS: [&str; 8] = ["cvv:", "cvc:", "cvv2:", "cid:", "cvv=", "cvc=", "cvv ", "cvc "];
+
+fn matches_shape(bytes: &[u8], shape: &str) -> bool {
+    bytes.len() >= shape.len()
+        && shape.bytes().zip(bytes).all(|(expected, &byte)| match expected {
+            b'#' => byte.is_ascii_digit(),
+            b'_' => byte == b'-' || byte == b' ',
+            literal => byte == literal,
+        })
+}
+
+fn mask_shapes(input: &str, shapes: &[(&str, &'static str)]) -> String {
+    mask_spans(input, |start| {
+        let rest = input.as_bytes().get(start..)?;
+        let (shape, mask) = shapes.iter().find(|(shape, _)| matches_shape(rest, shape))?;
+        Some((start..start + shape.len(), *mask))
+    })
+}
+
+fn mask_cvv(input: &str) -> String {
+    mask_spans(input, |start| {
+        let rest = input.as_bytes().get(start..)?;
+        let keyword = CVV_KEYWORDS.iter().find(|keyword| {
+            rest.get(..keyword.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(keyword.as_bytes()))
+        })?;
+        let value = input.get(start + keyword.len()..)?.trim_start();
+        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+        let digits_start = input.len() - value.len();
+        (3..=4).contains(&digits).then(|| (digits_start..digits_start + digits, "XXX"))
+    })
+}
+
+/// Replaces every span reported by `span_at` for a match beginning at a byte offset.
+///
+/// Spans must start and end next to ASCII bytes, which keeps them on char boundaries.
+#[expect(
+    clippy::string_slice,
+    reason = "span bounds are adjacent to ASCII matches, hence char boundaries"
+)]
+fn mask_spans(
+    input: &str,
+    span_at: impl Fn(usize) -> Option<(Range<usize>, &'static str)>,
+) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut copied = 0;
+    let mut start = 0;
+    while start < input.len() {
+        if let Some((span, mask)) = span_at(start) {
+            result.push_str(&input[copied..span.start]);
+            result.push_str(mask);
+            copied = span.end;
+            start = span.end;
+        } else {
+            start += 1;
+        }
     }
-    chars[start..start + length].iter().all(char::is_ascii_digit)
+    result.push_str(&input[copied..]);
+    result
 }
 
 /// Redacts consumer ID to show only last 4 characters.
 ///
 /// Provides enough information for correlation while protecting
-/// user privacy.
+/// user privacy. A prefix up to the first `-` (such as `user-`) stays visible
+/// only if at least one character remains to be masked between it and the last
+/// four. IDs of four characters or fewer are returned unchanged.
 ///
 /// # Examples
 ///
@@ -399,34 +372,23 @@ fn is_digit_sequence(chars: &[char], start: usize, length: usize) -> bool {
 /// use tap_mcp_bridge::security::audit::redact_consumer_id;
 ///
 /// assert_eq!(redact_consumer_id("user-1234567890"), "user-******7890");
+/// assert_eq!(redact_consumer_id("abc-1234"), "****1234");
 /// assert_eq!(redact_consumer_id("abc"), "abc");
 /// assert_eq!(redact_consumer_id(""), "");
 /// ```
 #[must_use]
-#[allow(
-    clippy::string_slice,
-    reason = "slicing is safe because we validate lengths and only use ASCII"
-)]
 pub fn redact_consumer_id(consumer_id: &str) -> String {
-    if consumer_id.len() <= 4 {
+    let Some((tail_start, _)) = consumer_id.char_indices().nth_back(3) else {
         return consumer_id.to_owned();
-    }
-
-    let len = consumer_id.len();
-    let prefix_len = if consumer_id.contains('-') {
-        // Keep prefix like "user-" intact
-        consumer_id.find('-').map_or(0, |pos| pos + 1)
-    } else {
-        0
     };
+    let (head, tail) = consumer_id.split_at(tail_start);
+    let mask = |hidden: &str| "*".repeat(hidden.chars().count());
 
-    let visible_end = &consumer_id[len - 4..];
-    let redacted_middle = "*".repeat(len - prefix_len - 4);
-
-    if prefix_len > 0 {
-        format!("{}{redacted_middle}{visible_end}", &consumer_id[..prefix_len])
-    } else {
-        format!("{redacted_middle}{visible_end}")
+    match head.split_once('-') {
+        Some((prefix, middle)) if !middle.is_empty() => {
+            format!("{prefix}-{}{tail}", mask(middle))
+        }
+        _ => format!("{}{tail}", mask(head)),
     }
 }
 
@@ -634,6 +596,27 @@ mod tests {
         // ID with multiple dashes - only keeps first prefix
         // For "user-org-12345" (14 chars): keeps "user-" (5 chars), redacts 5 chars, shows last 4
         assert_eq!(redact_consumer_id("user-org-12345"), "user-*****2345");
+    }
+
+    #[test]
+    fn test_redact_sensitive_non_ascii_text_is_preserved() {
+        assert_eq!(redact_sensitive("é1234567890123456"), "éXXXX-XXXX-XXXX-XXXX");
+        assert_eq!(redact_sensitive("né 123-45-6789 é"), "né XXX-XX-XXXX é");
+        assert_eq!(redact_sensitive("clé CVV:\u{a0}123 é"), "clé CVV:\u{a0}XXX é");
+    }
+
+    #[test]
+    fn test_redact_sensitive_card_wins_over_overlapping_ssn() {
+        let result = redact_sensitive("123-45-1234567890123456");
+        assert_eq!(result, "123-45-XXXX-XXXX-XXXX-XXXX");
+    }
+
+    #[test]
+    fn test_redact_consumer_id_dash_near_end_and_non_ascii() {
+        assert_eq!(redact_consumer_id("abc-1234"), "****1234");
+        assert_eq!(redact_consumer_id("abcdefgh-x"), "******gh-x");
+        assert_eq!(redact_consumer_id("éabc"), "éabc");
+        assert_eq!(redact_consumer_id("é-abcdé"), "é-*bcdé");
     }
 
     #[test]
