@@ -6,7 +6,7 @@
 //!
 //! Run with: `cargo run --example id_token_generation`
 
-#![allow(
+#![expect(
     clippy::print_stdout,
     clippy::uninlined_format_args,
     reason = "examples demonstrate output to console"

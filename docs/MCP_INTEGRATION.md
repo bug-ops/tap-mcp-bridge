@@ -1,601 +1,240 @@
-# MCP (Model Context Protocol) Integration
+# MCP Integration
 
-## Overview
+`tap-mcp-server` lets an MCP client, such as an AI agent, shop at TAP merchants. The agent calls a tool, and the server signs the request with your agent key (RFC 9421), sends it to the merchant and returns the answer.
 
-The Model Context Protocol (MCP) is Anthropic's specification for enabling AI agents to integrate with external tools and services. This document describes how MCP is implemented in the tap-mcp-bridge project to expose TAP operations as agent-callable tools.
+This guide takes you from a first check to the full tool reference.
 
-## MCP Architecture
+## Quick Check
 
-```mermaid
-graph TB
-    Agent[AI Agent / MCP Client]
-    Bridge[MCP Server tap-mcp-bridge]
-    Tools[Tool Registry]
-    TAPClient[TAP Client]
-    Merchant[TAP Merchant e-commerce]
+Install the server from the repository root:
 
-    Agent -->|"MCP Protocol<br/>(JSON-RPC 2.0)"| Bridge
-    Bridge --> Tools
-    Bridge --> TAPClient
-    Tools -.->|checkout| TAPClient
-    Tools -.->|browse| TAPClient
-    Tools -.->|verify| TAPClient
-    TAPClient -->|"HTTPS + TAP Signatures<br/>(RFC 9421)"| Merchant
-
-    style Agent fill:#e1f5ff
-    style Bridge fill:#fff4e1
-    style Tools fill:#f0f0f0
-    style TAPClient fill:#f0f0f0
-    style Merchant fill:#e8f5e9
+```bash
+cargo install --path tap-mcp-server
 ```
 
-## MCP Protocol Basics
+Then start it with a throwaway key and call the `verify_agent_identity` tool. No merchant is contacted:
 
-### JSON-RPC 2.0
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"verify_agent_identity","arguments":{}}}' |
+TAP_AGENT_ID=agent-123 \
+TAP_AGENT_DIRECTORY=https://agent.example.com \
+TAP_SIGNING_KEY="$(openssl rand -hex 32)" \
+tap-mcp-server 2>/dev/null
+```
 
-MCP uses JSON-RPC 2.0 for communication between agent and server:
+The server answers with one JSON line per request. The text of the second answer is the health report:
 
-**Request**:
+```json
+{
+  "status": "healthy",
+  "version": "0.3.3",
+  "agent_id": "agent-123",
+  "uptime_secs": 0,
+  "checks": [
+    { "name": "signing_key", "status": "pass", "message": "Ed25519 signing key loaded successfully" },
+    { "name": "jwks_generation", "status": "pass", "message": "JWKS generated successfully" }
+  ]
+}
+```
+
+The server speaks MCP over stdio only. Logs go to standard error.
+
+## Connect an MCP Client
+
+Add the server to your client configuration. The file location and format depend on the client:
+
+```json
+{
+  "mcpServers": {
+    "tap": {
+      "command": "tap-mcp-server",
+      "env": {
+        "TAP_AGENT_ID": "your-agent-id",
+        "TAP_AGENT_DIRECTORY": "https://your-agent-directory.com",
+        "TAP_SIGNING_KEY": "output-of-openssl-rand-hex-32"
+      }
+    }
+  }
+}
+```
+
+`TAP_SIGNING_KEY` holds the key itself, never a file path or PEM text. The [README](../README.md#signing-key) describes all environment variables, the RSA-PSS option and [merchant credentials](../README.md#merchant-credentials).
+
+Merchants verify your signatures with the public key published in your agent directory, so use a persistent key there, not the throwaway one from the quick check.
+
+## Tools
+
+The server has 12 tools. `tools/list` returns their JSON schemas.
+
+### Arguments Every Merchant Tool Takes
+
+All tools except `verify_agent_identity` require these:
+
+| Argument | Rules |
+|----------|-------|
+| `merchant_url` | HTTPS base URL of the merchant. The tool appends its own path |
+| `consumer_id` | 1 to 64 characters: letters, digits, `-` and `_` |
+
+Tools marked "Context" below also require the consumer context, which the server signs into an ACRO:
+
+| Argument | Content |
+|----------|---------|
+| `country_code` | ISO 3166-1 alpha-2 country code |
+| `zip` | Postal code |
+| `ip_address` | Consumer IP address |
+| `user_agent` | Consumer user agent |
+| `platform` | Consumer platform |
+
+### Tool Reference
+
+| Tool | Context | Other arguments (optional in brackets) | Request to the merchant |
+|------|---------|----------------------------------------|-------------------------|
+| `browse_merchant` | Yes | | `GET /catalog` |
+| `get_products` | Yes | [`category`], [`search`], [`page`], [`per_page`] | `GET /products` |
+| `get_product` | Yes | `product_id` | `GET /products/{product_id}` |
+| `add_to_cart` | No | `product_id`, `quantity`, [`cart_id`], [`variant_id`] | `POST /cart/add` |
+| `get_cart` | Yes | `cart_id` | `GET /cart` |
+| `update_cart_item` | No | `cart_id`, `item_id`, `quantity` | `PUT /cart/items/{item_id}` |
+| `remove_from_cart` | Yes | `cart_id`, `item_id` | `DELETE /cart/items/{item_id}` |
+| `create_order` | No | `cart_id`, `shipping_address`, [`billing_address`], [`delivery_option`], [`promo_code`] | `POST /orders` |
+| `get_order` | Yes | `order_id` | `GET /orders/{order_id}` |
+| `process_payment` | No | `order_id`, `payment_method`, `merchant_public_key_pem` | `POST /checkout` |
+| `checkout_with_tap` | Yes | `intent` | `POST /checkout` |
+| `verify_agent_identity` | No | takes no arguments | none |
+
+`page` defaults to 1 and `per_page` to 20. IDs that become part of the URL path follow the same character rules as `consumer_id`: `product_id` in `get_product`, `item_id` in `update_cart_item` and `remove_from_cart`, and `order_id` in `get_order`.
+
+The server adds `consumer_id` to every merchant request as a query parameter. Other values travel as follows:
+
+- **Query:** `cart_id` for `get_cart`, `update_cart_item` and `remove_from_cart`; `intent`; filters and paging.
+- **JSON body:** `cart_id` for `add_to_cart` and `create_order`, along with their other arguments; `quantity` for `update_cart_item`; `order_id` and the encrypted payment data for `process_payment`.
+
+### What the Tools Return
+
+Every result is one text block.
+
+| Tools | Text |
+|-------|------|
+| `get_products` | JSON with `products`, `total`, `page`, `per_page` |
+| `get_product` | JSON product |
+| `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart` | JSON cart with `cart_id`, `items`, `subtotal`, `tax`, `shipping`, `total`, `currency` |
+| `create_order`, `get_order` | JSON order |
+| `process_payment` | JSON with `transaction_id`, `status`, `order_id`, `amount`, `currency`, `message` |
+| `browse_merchant`, `checkout_with_tap` | A fixed two-line confirmation |
+| `verify_agent_identity` | JSON health report |
+
+Money values are decimal strings, for example `"10.79"`.
+
+`browse_merchant` and `checkout_with_tap` confirm that the merchant accepted the request and do not return the merchant's response body. Use `get_products` to read the catalog.
+
+`checkout_with_tap` sends no payment data. To pay for an order, use `process_payment`.
+
+## Example: Buy a Product
+
+An agent typically calls `get_products`, `add_to_cart`, `create_order` and then `process_payment`.
+
+A `tools/call` request for the first step:
 
 ```json
 {
   "jsonrpc": "2.0",
-  "id": 1,
+  "id": 2,
   "method": "tools/call",
   "params": {
-    "name": "checkout_with_tap",
+    "name": "get_products",
     "arguments": {
       "merchant_url": "https://merchant.example.com",
       "consumer_id": "user-123",
-      "intent": "payment",
       "country_code": "US",
-      "zip": "94025",
+      "zip": "94103",
       "ip_address": "203.0.113.10",
       "user_agent": "Mozilla/5.0",
-      "platform": "macOS"
+      "platform": "macOS",
+      "per_page": 10
     }
   }
 }
 ```
 
-**Response**:
+Arguments of `create_order`:
 
 ```json
 {
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "content": [
-      {
-        "type": "text",
-        "text": "Checkout completed successfully. Transaction ID: tx-789"
-      }
-    ]
+  "merchant_url": "https://merchant.example.com",
+  "consumer_id": "user-123",
+  "cart_id": "cart-1",
+  "shipping_address": {
+    "name": "Jane Doe",
+    "street": "1 Main Street",
+    "city": "San Francisco",
+    "state": "CA",
+    "postal_code": "94103",
+    "country": "US"
   }
 }
 ```
 
-### Transport
+`billing_address` defaults to the shipping address. An address also accepts `phone`.
 
-MCP supports multiple transport mechanisms:
+### Payment Methods
 
-1. **stdio**: Standard input/output (used for local CLI tools)
-2. **HTTP/SSE**: Server-Sent Events over HTTP (used for remote servers)
+`process_payment` encrypts `payment_method` for the merchant's RSA public key (`merchant_public_key_pem`) before sending it. `type` selects the variant, and all fields of a variant are required strings:
 
-This bridge is designed as a library, allowing integration with either transport.
+| `type` | Fields |
+|--------|--------|
+| `card` | `card_number`, `expiry_month`, `expiry_year`, `cvv`, `cardholder_name` |
+| `bank_account` | `account_number`, `routing_number`, `account_type` (`checking` or `savings`), `account_holder_name` |
+| `digital_wallet` | `wallet_type`, `wallet_token`, `account_holder_name` |
 
-## MCP Tools
+> [!CAUTION]
+> Payment values pass through the MCP client and its model before they reach the server. Use a client you trust with this data, and do not log tool arguments.
 
-The bridge exposes three MCP tools for TAP operations:
+## Errors
 
-### 1. checkout_with_tap
+A call fails in one of two forms.
 
-Execute a TAP-authenticated checkout transaction.
-
-**Tool Definition**:
-
-```json
-{
-  "name": "checkout_with_tap",
-  "description": "Execute a checkout transaction with TAP authentication and payment processing",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "merchant_url": {
-        "type": "string",
-        "description": "HTTPS URL of the merchant's checkout endpoint"
-      },
-      "consumer_id": {
-        "type": "string",
-        "description": "Unique identifier for the consumer"
-      },
-      "intent": {
-        "type": "string",
-        "description": "Transaction intent (e.g., 'payment', 'authorization')"
-      },
-      "payment_method": {
-        "type": "object",
-        "description": "Payment credentials (card, bank account, or digital wallet)"
-      },
-      "country_code": { "type": "string", "description": "ISO 3166-1 alpha-2 country code" },
-      "zip": { "type": "string", "description": "Postal code" },
-      "ip_address": { "type": "string", "description": "IP address" },
-      "user_agent": { "type": "string", "description": "User agent" },
-      "platform": { "type": "string", "description": "Platform" }
-    },
-    "required": ["merchant_url", "consumer_id", "intent", "country_code", "zip", "ip_address", "user_agent", "platform"]
-  }
-}
-```
-
-**Implementation**: `src/mcp/tools.rs::checkout_with_tap()`
-
-**TAP Components Used**:
-
-- HTTP Message Signature with `tag="agent-payer-auth"`
-- ID Token (JWT) for consumer authentication
-- ACRO (Agentic Consumer Recognition Object) with contextual data
-- APC (Agentic Payment Container) with JWE-encrypted payment credentials
-
-**Request Flow**:
-
-```mermaid
-sequenceDiagram
-    participant Agent as MCP Client
-    participant Bridge as MCP Bridge
-    participant TAP as TAP Signer
-    participant Merchant as TAP Merchant
-
-    Agent->>Bridge: checkout_with_tap(merchant_url, consumer_id, intent, payment_method)
-
-    Bridge->>Bridge: Generate nonce (UUID v4)
-    Bridge->>TAP: generate_id_token(nonce, consumer_id, merchant_url)
-    TAP-->>Bridge: ID Token (JWT)
-
-    Bridge->>TAP: generate_acro(nonce, id_token, contextual_data)
-    TAP-->>Bridge: ACRO (signed)
-
-    Bridge->>Merchant: Fetch merchant public key (JWKS)
-    Merchant-->>Bridge: RSA public key
-
-    Bridge->>TAP: generate_apc(nonce, payment_method, merchant_key)
-    TAP->>TAP: Encrypt payment data (JWE)
-    TAP-->>Bridge: APC (encrypted + signed)
-
-    Bridge->>TAP: sign_request(POST, merchant_url, headers, body)
-    TAP-->>Bridge: RFC 9421 signature
-
-    Bridge->>Merchant: POST /checkout<br/>Headers: Signature, Signature-Input<br/>Body: {acro, apc}
-    Merchant->>Merchant: Verify signature
-    Merchant->>Merchant: Decrypt payment data
-    Merchant->>Merchant: Process transaction
-    Merchant-->>Bridge: {status: "success", transaction_id: "tx-789"}
-
-    Bridge-->>Agent: ToolResult {content: "Checkout completed"}
-
-    Note over Bridge,Merchant: All components use same nonce for correlation
-```
-
-### 2. browse_merchant
-
-Browse merchant catalog with TAP authentication.
-
-**Tool Definition**:
+Arguments that do not match the schema produce a tool result with `isError: true`:
 
 ```json
-{
-  "name": "browse_merchant",
-  "description": "Browse a merchant's catalog or product listings with TAP authentication",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "merchant_url": {
-        "type": "string",
-        "description": "HTTPS URL of the merchant's catalog endpoint"
-      },
-      "consumer_id": {
-        "type": "string",
-        "description": "Unique identifier for the consumer"
-      },
-      "filters": {
-        "type": "object",
-        "description": "Optional filters (category, price range, etc.)"
-      },
-      "country_code": { "type": "string", "description": "ISO 3166-1 alpha-2 country code" },
-      "zip": { "type": "string", "description": "Postal code" },
-      "ip_address": { "type": "string", "description": "IP address" },
-      "user_agent": { "type": "string", "description": "User agent" },
-      "platform": { "type": "string", "description": "Platform" }
-    },
-    "required": ["merchant_url", "consumer_id", "country_code", "zip", "ip_address", "user_agent", "platform"]
-  }
-}
+{ "content": [{ "type": "text", "text": "failed to deserialize parameters: missing field `country_code`" }], "isError": true }
 ```
 
-**Implementation**: `src/mcp/tools.rs::browse_merchant()`
-
-**TAP Components Used**:
-
-- HTTP Message Signature with `tag="agent-browser-auth"`
-- ID Token (JWT) for consumer authentication
-- ACRO (Agentic Consumer Recognition Object) with contextual data
-
-**Request Flow**:
-
-```mermaid
-sequenceDiagram
-    participant Agent as MCP Client
-    participant Bridge as MCP Bridge
-    participant TAP as TAP Signer
-    participant Merchant as TAP Merchant
-
-    Agent->>Bridge: browse_merchant(merchant_url, consumer_id, filters)
-
-    Bridge->>Bridge: Generate nonce (UUID v4)
-    Bridge->>TAP: generate_id_token(nonce, consumer_id, merchant_url)
-    TAP-->>Bridge: ID Token (JWT)
-
-    Bridge->>TAP: generate_acro(nonce, id_token, contextual_data)
-    TAP-->>Bridge: ACRO (signed)
-
-    Bridge->>TAP: sign_request(GET, merchant_url, headers, acro)
-    TAP-->>Bridge: RFC 9421 signature
-
-    Bridge->>Merchant: GET /catalog?acro=...&filters=...<br/>Headers: Signature, Signature-Input
-    Merchant->>Merchant: Verify signature
-    Merchant->>Merchant: Apply filters
-    Merchant-->>Bridge: {products: [...], total: 42}
-
-    Bridge-->>Agent: ToolResult {content: "Found 42 products"}
-
-    Note over Bridge,Merchant: No payment data - browsing only
-```
-
-### 3. verify_agent_identity
-
-Verify agent's TAP identity and key configuration.
-
-**Tool Definition**:
+Everything else produces a JSON-RPC error whose message says what failed:
 
 ```json
-{
-  "name": "verify_agent_identity",
-  "description": "Verify agent's TAP identity, signing key, and JWKS endpoint availability",
-  "inputSchema": {
-    "type": "object",
-    "properties": {},
-    "required": []
-  }
-}
+{ "code": -32600, "message": "get_order failed: Invalid merchant URL: URL must use HTTPS" }
 ```
 
-**Implementation**: `src/mcp/tools.rs::verify_agent_identity()`
+| Message contains | What to do |
+|------------------|------------|
+| `Invalid merchant URL` | Use a remote HTTPS URL |
+| `Invalid input` or `Invalid consumer ID` | Fix the argument named in the message |
+| `Rate limit exceeded` | Wait and call again |
+| `Circuit breaker is open` | The merchant failed repeatedly. Wait a minute |
+| `HTTP request failed` | Check that the merchant is reachable |
 
-**Verification Checks**:
+If the message says `do not retry`, a call that changes merchant state (cart, order or payment) may have taken effect. Check the state with `get_cart` or `get_order` first.
 
-- ✅ Agent ID is set and valid
-- ✅ Signing key is loaded and functional
-- ✅ JWK Thumbprint (kid) is computed correctly
-- ✅ JWKS can be generated
-- ✅ Directory URL is accessible (if deployed)
+## Limits and Reliability
 
-## Integration with TAP
+- All merchant tools share 10 calls per second with a burst of 5. A call over the limit does not reach the merchant.
+- `process_payment` also allows 1 call per second per consumer, with a burst of 3.
+- Only the `GET` tools are retried on transient failures. After 5 consecutive failures, a circuit breaker rejects `GET` calls to that origin for 60 seconds.
+- Calls that change merchant state are sent once.
 
-### Protocol Adapter Pattern
+## Local Testing
 
-The bridge acts as a protocol adapter, translating between MCP's tool-based model and TAP's signature-based authentication:
+To try the tools against a mock merchant on your machine, set `TAP_ALLOW_LOOPBACK=1`. The server then accepts `http` and `https` URLs on `localhost` and `127.0.0.1`. Do not set it in production.
 
-```rust
-// MCP Tool Call (from agent)
-let mcp_request = ToolCall {
-    name: "checkout_with_tap",
-    arguments: {
-        merchant_url: "https://merchant.example.com",
-        consumer_id: "user-123",
-        intent: "payment"
-    }
-};
+## Using the Library Instead
 
-// Convert to TAP Request
-async fn checkout_with_tap(
-    signer: &TapSigner,
-    merchant: &impl MerchantApi,
-    params: CheckoutParams,
-) -> Result<ToolResult> {
-    // 1. Generate nonce
-    let nonce = uuid::Uuid::new_v4().to_string();
-
-    // 2. Create TAP components
-    let id_token = signer.generate_id_token(&nonce, &params.consumer_id, &params.merchant_url)?;
-    let acro = signer.generate_acro(&nonce, &id_token, &contextual_data)?;
-    let apc = signer.generate_apc(&nonce, &payment_method, &merchant_public_key)?;
-
-    // 3. Sign HTTP request
-    let signature = signer.sign_request(
-        "POST",
-        &params.merchant_url,
-        &headers,
-        &body
-    ).await?;
-
-    // 4. Execute request
-    let response = http_client.post(&params.merchant_url)
-        .headers(signature.headers)
-        .json(&json!({ "acro": acro, "apc": apc }))
-        .send()
-        .await?;
-
-    // 5. Convert response to MCP format
-    Ok(ToolResult {
-        content: vec![
-            ContentBlock::text(format!("Checkout completed: {:?}", response.json()))
-        ]
-    })
-}
-```
-
-### Error Handling
-
-MCP errors are mapped from TAP errors:
-
-```rust
-pub enum BridgeError {
-    // TAP-specific errors
-    SignatureError(String),      → MCP: "TAP signature generation failed"
-    InvalidMerchantUrl(String),  → MCP: "Invalid merchant URL"
-    ReplayAttack,                → MCP: "Request nonce already used"
-
-    // Network errors
-    HttpError(reqwest::Error),   → MCP: "HTTP request failed"
-
-    // MCP protocol errors
-    McpError(rmcp::Error),       → MCP: protocol-level error
-}
-```
-
-All errors are converted to MCP's standard error format:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "error": {
-    "code": -32000,
-    "message": "TAP signature generation failed: invalid signing key"
-  }
-}
-```
-
-## MCP Server Implementation
-
-### Library Design
-
-The bridge is designed as a **library**, not a standalone server:
-
-```rust
-// src/mcp/mod.rs - Public API
-
-pub use tools::{
-    checkout_with_tap,
-    browse_merchant,
-    verify_agent_identity,
-};
-
-pub use rmcp::{Server, Transport};
-```
-
-This allows developers to:
-
-1. **Embed in existing applications**:
-
-```rust
-use tap_mcp_bridge::{
-    mcp::{checkout_with_tap, CheckoutParams},
-    tap::TapSigner,
-    DefaultMerchant,
-};
-
-// Use as library functions
-let merchant = DefaultMerchant::new();
-let result = checkout_with_tap(&signer, &merchant, params).await?;
-```
-
-2. **Create custom MCP servers**:
-
-```rust
-use rmcp::{Server, stdio::StdioTransport};
-use tap_mcp_bridge::mcp::checkout_with_tap;
-
-#[tokio::main]
-async fn main() {
-    let server = Server::new()
-        .with_tool("checkout_with_tap", checkout_with_tap);
-
-    server.run(StdioTransport::new()).await;
-}
-```
-
-3. **Integrate with MCP clients**:
-
-```json
-{
-  "mcpServers": {
-    "tap-bridge": {
-      "command": "tap-mcp-server",
-      "args": ["--agent-id", "agent-123"],
-      "env": {
-        "TAP_SIGNING_KEY": "output-of-openssl-rand-hex-32"
-      }
-    }
-  }
-}
-```
-
-### Tool Registration
-
-Tools can be registered with the MCP server:
-
-```rust
-use rmcp::{Server, Tool, ToolDefinition};
-
-let server = Server::new();
-
-// Register checkout tool
-server.register_tool(ToolDefinition {
-    name: "checkout_with_tap".to_string(),
-    description: "Execute TAP-authenticated checkout".to_string(),
-    input_schema: checkout_schema(),
-});
-
-// Register browse tool
-server.register_tool(ToolDefinition {
-    name: "browse_merchant".to_string(),
-    description: "Browse merchant catalog with TAP".to_string(),
-    input_schema: browse_schema(),
-});
-```
-
-## Security Considerations
-
-### 1. Tool Input Validation
-
-All MCP tool inputs are validated before TAP operations:
-
-```rust
-// Validate merchant URL (must be HTTPS, no localhost)
-fn validate_merchant_url(url: &str) -> Result<()> {
-    let parsed = Url::parse(url)?;
-
-    if parsed.scheme() != "https" {
-        return Err(BridgeError::InvalidMerchantUrl(
-            "merchant URL must use HTTPS".to_string()
-        ));
-    }
-
-    if parsed.host_str() == Some("localhost") || parsed.host_str() == Some("127.0.0.1") {
-        return Err(BridgeError::InvalidMerchantUrl(
-            "localhost URLs not allowed".to_string()
-        ));
-    }
-
-    Ok(())
-}
-
-// Validate consumer ID (alphanumeric + hyphens/underscores, max 64 chars)
-fn validate_consumer_id(id: &str) -> Result<()> {
-    let re = Regex::new(r"^[a-zA-Z0-9_-]{1,64}$")?;
-
-    if !re.is_match(id) {
-        return Err(BridgeError::InvalidConsumerId(
-            "consumer_id must be alphanumeric (1-64 chars)".to_string()
-        ));
-    }
-
-    Ok(())
-}
-```
-
-### 2. Sensitive Data Handling
-
-Payment credentials are handled securely:
-
-- Never logged or exposed in error messages
-- Zeroized in memory after encryption
-- Transmitted only over HTTPS
-- Encrypted with JWE before transmission
-
-### 3. Rate Limiting
-
-`tap-mcp-server` applies one rate limit to all merchant tools: 10 calls per second with a burst of 5. A call over the limit is rejected and does not reach the merchant. `process_payment` also has a limit per consumer.
-
-If you call the library functions directly, apply your own limit with `tap_mcp_bridge::security::RateLimiter`; only `process_payment_rate_limited` includes one.
-
-## Testing
-
-MCP integration is tested with:
-
-- **Unit tests**: Individual tool function behavior
-- **Integration tests**: End-to-end MCP request/response flow
-- **Error handling tests**: Invalid inputs, network failures, TAP errors
-
-Run MCP-specific tests:
-
-```bash
-cargo nextest run --all-features mcp::
-```
+To build your own server or agent, call the functions in `tap_mcp_bridge::mcp` directly. They take a `TapSigner`, a merchant and a parameter struct. The library also has subscription functions that the server does not expose as tools. See the [API documentation](https://docs.rs/tap-mcp-bridge).
 
 ## References
 
-- **[MCP Specification](https://modelcontextprotocol.io/)**: Official Anthropic documentation
-- **[JSON-RPC 2.0](https://www.jsonrpc.org/specification)**: Base protocol
-- **[rmcp Crate](https://crates.io/crates/rmcp)**: Rust MCP SDK used by this project
-- **[MCP Integration Guide](https://modelcontextprotocol.io/docs/concepts/tools)**: Tool integration patterns
-
-## Example Usage
-
-### Basic MCP Server
-
-```rust
-use tap_mcp_bridge::{
-    mcp::{checkout_with_tap, browse_merchant},
-    tap::TapSigner,
-};
-use rmcp::{Server, stdio::StdioTransport};
-use ed25519_dalek::SigningKey;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Load agent credentials
-    let signing_key = load_signing_key()?;
-    let signer = TapSigner::new(
-        signing_key,
-        "agent-123",
-        "https://agent.example.com"
-    );
-
-    // Create MCP server
-    let server = Server::new()
-        .with_context("signer", signer);
-
-    // Run server on stdio
-    server.run(StdioTransport::new()).await?;
-
-    Ok(())
-}
-```
-
-### Integration with MCP Clients
-
-1. Build MCP server binary:
-
-```bash
-cargo build --release --bin tap-mcp-server
-```
-
-2. Configure in your MCP client (config file location and format varies by client):
-
-```json
-{
-  "mcpServers": {
-    "tap-bridge": {
-      "command": "/path/to/tap-mcp-server",
-      "env": {
-        "TAP_AGENT_ID": "agent-123",
-        "TAP_AGENT_DIRECTORY": "https://agent.example.com",
-        "TAP_SIGNING_KEY": "output-of-openssl-rand-hex-32"
-      }
-    }
-  }
-}
-```
-
-3. Use in your MCP client:
-
-```text
-User: "Checkout at merchant.example.com for user-123 with payment intent"
-
-Agent: I'll use the checkout_with_tap tool to process this transaction.
-[Calls checkout_with_tap with TAP authentication]
-
-Response: Checkout completed successfully. Transaction ID: tx-789
-```
+- [Model Context Protocol](https://modelcontextprotocol.io/)
+- [README](../README.md)
+- [TAP specification notes](TAP_SPECIFICATION.md)

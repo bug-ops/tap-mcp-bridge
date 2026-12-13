@@ -89,7 +89,7 @@ impl RetryPolicy {
     /// Uses exponential backoff: delay = `initial_delay` * (multiplier ^ attempt)
     /// Capped at `max_delay` to prevent excessive waits.
     fn delay_for_attempt(&self, attempt: u32) -> Duration {
-        #[allow(
+        #[expect(
             clippy::cast_precision_loss,
             reason = "acceptable for duration calculations"
         )]
@@ -97,7 +97,7 @@ impl RetryPolicy {
             * self
                 .backoff_multiplier
                 .powi(attempt.try_into().expect("attempt count should fit in i32"));
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "delay_ms is guaranteed to be positive and within reasonable bounds"
@@ -301,9 +301,8 @@ pub fn is_retryable(error: &BridgeError) -> bool {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::str_to_string,
-    clippy::float_cmp,
     reason = "test code uses these patterns for readability"
 )]
 mod tests {

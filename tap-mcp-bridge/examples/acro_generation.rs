@@ -9,9 +9,9 @@
 //! ```bash
 //! cargo run --example acro_generation
 //! ```
-#![allow(clippy::print_stdout, reason = "example demonstrates output")]
-#![allow(clippy::uninlined_format_args, reason = "explicit format for clarity")]
-#![allow(clippy::string_slice, reason = "example uses safe slicing")]
+#![expect(clippy::print_stdout, reason = "example demonstrates output")]
+#![expect(clippy::uninlined_format_args, reason = "explicit format for clarity")]
+#![expect(clippy::string_slice, reason = "example uses safe slicing")]
 
 use ed25519_dalek::SigningKey;
 use tap_mcp_bridge::tap::{

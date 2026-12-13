@@ -256,7 +256,7 @@ impl RateLimiter {
         let elapsed = now.duration_since(*last_update);
 
         // Calculate tokens to add (fractional tokens supported via * 1000)
-        #[allow(
+        #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "elapsed time is always non-negative and result is bounded by burst_size"
@@ -553,7 +553,7 @@ impl RateLimitedSigner {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::panic,
     reason = "test code uses panic for assertion on unexpected errors"
 )]

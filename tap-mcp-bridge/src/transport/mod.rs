@@ -42,7 +42,7 @@
 //! # }
 //! ```
 
-#[allow(
+#[expect(
     redundant_imports,
     reason = "Future needed for RPITIT despite being in Edition 2024 prelude"
 )]

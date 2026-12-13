@@ -20,10 +20,10 @@ ed25519-dalek.workspace = true
 hex.workspace = true
 rmcp = { workspace = true, features = ["macros", "server", "transport-io"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tap-mcp-bridge.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 url.workspace = true

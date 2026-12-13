@@ -494,7 +494,7 @@ impl SubscriptionResponse {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::unreachable,
     reason = "Test code uses unreachable! for invalid state assertions"
 )]

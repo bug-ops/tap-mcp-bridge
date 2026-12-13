@@ -11,10 +11,8 @@
 //! cargo run --example signature_generation
 //! ```
 
-#![allow(
+#![expect(
     clippy::print_stdout,
-    clippy::print_stderr,
-    clippy::str_to_string,
     clippy::uninlined_format_args,
     clippy::string_slice,
     reason = "examples are allowed to use println and simple formatting"

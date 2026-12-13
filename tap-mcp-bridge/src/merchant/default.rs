@@ -140,7 +140,7 @@ impl MerchantApi for DefaultMerchant {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::unreachable,
     reason = "test code uses unreachable for expected-path assertions"
 )]

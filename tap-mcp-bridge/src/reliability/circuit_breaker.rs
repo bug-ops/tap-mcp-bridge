@@ -264,7 +264,7 @@ impl CircuitBreaker {
     /// let breaker = CircuitBreaker::new(CircuitBreakerConfig::default());
     /// assert_eq!(breaker.state(), CircuitState::Closed);
     /// ```
-    #[allow(
+    #[expect(
         clippy::unreachable,
         reason = "state values are tightly controlled to 0-2 range"
     )]
@@ -476,7 +476,7 @@ pub enum CircuitBreakerError<E> {
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::str_to_string,
     clippy::panic,
     clippy::let_underscore_must_use,

@@ -3,8 +3,11 @@
 //! Provides structured logging, request correlation, health checks, and metrics
 //! for production deployments.
 
-// Allow dead code for Metrics which is prepared for future integration
-#![allow(dead_code, reason = "Metrics struct prepared for future integration")]
+// The tests use every item, so the expectation holds only outside them.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Metrics struct prepared for future integration")
+)]
 
 use std::{
     io,
@@ -37,8 +40,13 @@ impl LogFormat {
     /// - `pretty` or unset => Pretty format
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("LOG_FORMAT").unwrap_or_default().to_lowercase().as_str() {
-            "json" => Self::Json,
+        Self::from_value(std::env::var("LOG_FORMAT").ok().as_deref())
+    }
+
+    /// The format named by a `LOG_FORMAT` value, ignoring case.
+    fn from_value(value: Option<&str>) -> Self {
+        match value {
+            Some(value) if value.eq_ignore_ascii_case("json") => Self::Json,
             _ => Self::Pretty,
         }
     }
@@ -440,34 +448,16 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(
-        unsafe_code,
-        reason = "std::env::set_var/remove_var are unsafe in Edition 2024; this test-only \
-                  mutation of a test-specific env var is isolated and documented below"
-    )]
-    fn test_log_format_from_env() {
-        // SAFETY: This test runs in isolation and only modifies test-specific environment
-        // variables. The LOG_FORMAT variable is only used by this test and doesn't affect
-        // other tests.
-        unsafe {
-            // Unset environment variable defaults to Pretty
-            std::env::remove_var("LOG_FORMAT");
-            assert_eq!(LogFormat::from_env(), LogFormat::Pretty);
-
-            // JSON format
-            std::env::set_var("LOG_FORMAT", "json");
-            assert_eq!(LogFormat::from_env(), LogFormat::Json);
-
-            // Pretty format (explicit)
-            std::env::set_var("LOG_FORMAT", "pretty");
-            assert_eq!(LogFormat::from_env(), LogFormat::Pretty);
-
-            // Unknown format defaults to Pretty
-            std::env::set_var("LOG_FORMAT", "unknown");
-            assert_eq!(LogFormat::from_env(), LogFormat::Pretty);
-
-            // Cleanup
-            std::env::remove_var("LOG_FORMAT");
+    fn test_log_format_from_value() {
+        for (value, expected) in [
+            (None, LogFormat::Pretty),
+            (Some("json"), LogFormat::Json),
+            (Some("JSON"), LogFormat::Json),
+            (Some("pretty"), LogFormat::Pretty),
+            (Some("unknown"), LogFormat::Pretty),
+            (Some(""), LogFormat::Pretty),
+        ] {
+            assert_eq!(LogFormat::from_value(value), expected, "{value:?}");
         }
     }
 

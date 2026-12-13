@@ -9,10 +9,10 @@
 //! ```bash
 //! cargo run --example apc_generation
 //! ```
-#![allow(clippy::print_stdout, reason = "example demonstrates output")]
-#![allow(clippy::uninlined_format_args, reason = "explicit format for clarity")]
-#![allow(clippy::string_slice, reason = "example uses safe slicing")]
-#![allow(
+#![expect(clippy::print_stdout, reason = "example demonstrates output")]
+#![expect(clippy::uninlined_format_args, reason = "explicit format for clarity")]
+#![expect(clippy::string_slice, reason = "example uses safe slicing")]
+#![expect(
     clippy::too_many_lines,
     reason = "example demonstrates multiple payment methods"
 )]

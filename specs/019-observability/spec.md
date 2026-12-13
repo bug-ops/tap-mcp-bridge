@@ -14,8 +14,8 @@ Project Subsystems
 > **partially-dead-code state**, not a fully wired subsystem. `Metrics` is
 > defined, tested, and can render Prometheus text output, but is never
 > constructed or incremented anywhere in `tap-mcp-server/src/main.rs` — the
-> whole module carries `#![allow(dead_code, reason = "Metrics struct prepared
-> for future integration")]`. This spec records that fact rather than
+> whole module carries `expect(dead_code, reason = "Metrics struct prepared for
+> future integration")`, applied outside test builds. This spec records that fact rather than
 > describing aspirational "wired" behavior.
 
 ## 1. Overview
@@ -89,7 +89,7 @@ the actual request path.
 
 ### Ask First
 - Wiring `Metrics` into actual MCP tool call sites (`checkout_with_tap`, `browse_merchant`, etc.) and exposing a Prometheus scrape endpoint — this is real, scoped feature work, not documentation; it should go through its own `/sdd specify` → `/sdd plan` cycle rather than being bundled into an unrelated change
-- Removing the `#![allow(dead_code, ...)]` on this module — only do so once `Metrics` actually has a caller
+- Removing the `expect(dead_code, ...)` on this module — only do so once `Metrics` actually has a caller
 
 ### Never
 - Silently start incrementing `Metrics` counters from only some call sites while leaving others unwired — partial instrumentation is worse than none because it implies false completeness

@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unreachable, reason = "test ensures enum variant is Http")]
+    #[expect(clippy::unreachable, reason = "test ensures enum variant is Http")]
     fn test_transport_config_from_toml() {
         let toml = "
             protocol = \"http\"
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn test_http_version_invalid_value() {
         #[derive(Deserialize)]
-        #[allow(dead_code, reason = "field used for deserialization test")]
+        #[expect(dead_code, reason = "field used for deserialization test")]
         struct Wrapper {
             http_version: HttpVersion,
         }
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unreachable, reason = "test ensures enum variant is Http")]
+    #[expect(clippy::unreachable, reason = "test ensures enum variant is Http")]
     fn test_transport_config_default() {
         let config = TransportConfig::default();
         if let TransportConfig::Http(http_config) = config {
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unreachable, reason = "test ensures enum variant is Http2")]
+    #[expect(clippy::unreachable, reason = "test ensures enum variant is Http2")]
     fn test_transport_config_http2() {
         let toml = "
             protocol = \"http2\"

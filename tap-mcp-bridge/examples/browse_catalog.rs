@@ -11,7 +11,7 @@
 //! cargo run --example browse_catalog
 //! ```
 
-#![allow(
+#![expect(
     clippy::print_stdout,
     clippy::print_stderr,
     clippy::str_to_string,

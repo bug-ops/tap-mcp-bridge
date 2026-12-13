@@ -10,11 +10,10 @@
 //!
 //! Run with: `cargo run --example full_checkout_flow`
 
-#![allow(
+#![expect(
     clippy::too_many_lines,
     clippy::print_stdout,
     clippy::needless_raw_strings,
-    clippy::needless_raw_string_hashes,
     clippy::uninlined_format_args,
     reason = "example code demonstrates API usage with verbose output"
 )]
