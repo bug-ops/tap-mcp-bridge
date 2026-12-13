@@ -2,6 +2,8 @@
 //!
 //! Tests end-to-end merchant configuration and API integration.
 
+use std::assert_matches;
+
 use tap_mcp_bridge::merchant::{
     ConfigurableEndpointResolver, ConfigurableFieldMapper, DefaultMerchant, EndpointConfig,
     EndpointResolver, FieldMapper, FieldMappingConfig, MerchantApi, PaginationStyle,
@@ -43,7 +45,7 @@ fn test_full_merchant_configuration_flow() {
     assert_eq!(merchant.config().name, "Integration Test Merchant");
     assert_eq!(merchant.config().base_url, "https://api.testmerchant.com");
     assert_eq!(merchant.config().api_prefix, "/api/v2");
-    assert!(matches!(merchant.config().pagination, PaginationStyle::OffsetBased));
+    assert_matches!(merchant.config().pagination, PaginationStyle::OffsetBased);
 
     // Verify endpoint resolution
     let resolver = merchant.endpoint_resolver();
@@ -80,7 +82,7 @@ fn test_merchant_with_minimal_configuration() {
     // Verify defaults are applied
     assert_eq!(merchant.config().api_prefix, "");
     assert!(merchant.config().auth.is_none());
-    assert!(matches!(merchant.config().pagination, PaginationStyle::PageBased));
+    assert_matches!(merchant.config().pagination, PaginationStyle::PageBased);
 
     // Verify default endpoints
     let resolver = merchant.endpoint_resolver();
@@ -292,7 +294,7 @@ fn test_merchant_config_roundtrip() {
     assert_eq!(config.name, "Roundtrip Test");
     assert_eq!(config.base_url, "https://test.com");
     assert_eq!(config.api_prefix, "/v1");
-    assert!(matches!(config.pagination, PaginationStyle::CursorBased));
+    assert_matches!(config.pagination, PaginationStyle::CursorBased);
     assert_eq!(config.endpoints.products.as_ref().unwrap(), "/items");
     assert_eq!(&config.field_mappings.request["test_field"], "mapped_field");
 }

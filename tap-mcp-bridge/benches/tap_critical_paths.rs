@@ -7,7 +7,7 @@
     reason = "a failing fixture must abort instead of being measured"
 )]
 
-use std::hint::black_box;
+use std::{assert_matches, hint::black_box};
 
 use aws_lc_rs::{
     encoding::AsDer,
@@ -104,7 +104,7 @@ fn bench_replay_cache(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("sweep_when_full", occupancy), |b| {
             b.iter(|| {
                 let outcome = verify(&verifier, black_box(&fresh), &key);
-                assert!(matches!(outcome, Err(BridgeError::ReplayCacheSaturated)));
+                assert_matches!(outcome, Err(BridgeError::ReplayCacheSaturated));
             });
         });
     }

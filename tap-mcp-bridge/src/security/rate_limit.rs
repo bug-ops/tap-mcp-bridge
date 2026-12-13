@@ -575,6 +575,8 @@ impl RateLimitedSigner {
     reason = "test code uses panic for assertion on unexpected errors"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[tokio::test]
@@ -600,8 +602,9 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Next request should be rate limited
-        assert!(
-            matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)),
+        assert_matches!(
+            limiter.acquire().await,
+            Err(BridgeError::RateLimitExceeded),
             "Should be rate limited after burst exhausted"
         );
     }
@@ -718,12 +721,12 @@ mod tests {
         );
 
         // Third should be rate limited
-        assert!(matches!(
+        assert_matches!(
             rate_limited
                 .sign_request("POST", "merchant.com", "/api", b"body", InteractionType::Checkout)
                 .await,
             Err(BridgeError::RateLimitExceeded)
-        ));
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -781,7 +784,7 @@ mod tests {
         assert!(limiter.acquire().await.is_ok());
 
         // Second request should be rate limited
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
     }
 
     #[tokio::test]
@@ -796,7 +799,7 @@ mod tests {
         }
 
         // Next should be rate limited
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
     }
 
     #[tokio::test(start_paused = true)]
@@ -815,7 +818,7 @@ mod tests {
         tokio::time::advance(Duration::from_millis(250)).await;
 
         // Should still be rate limited (need full token)
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
 
         // Wait another 250ms (total 500ms = 1 token)
         tokio::time::advance(Duration::from_millis(250)).await;
@@ -836,7 +839,7 @@ mod tests {
         // Use up burst
         assert!(limiter.acquire().await.is_ok());
         assert!(limiter.acquire().await.is_ok());
-        assert!(matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire().await, Err(BridgeError::RateLimitExceeded));
 
         // Wait for exactly one token refill
         tokio::time::advance(Duration::from_millis(15)).await;
@@ -884,12 +887,12 @@ mod tests {
         // Drain alice's bucket.
         assert!(limiter.acquire("alice").await.is_ok());
         assert!(limiter.acquire("alice").await.is_ok());
-        assert!(matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded));
 
         // Bob has an independent bucket; alice's exhaustion must not throttle him.
         assert!(limiter.acquire("bob").await.is_ok());
         assert!(limiter.acquire("bob").await.is_ok());
-        assert!(matches!(limiter.acquire("bob").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("bob").await, Err(BridgeError::RateLimitExceeded));
 
         // A third distinct key is also untouched by alice and bob.
         assert!(limiter.acquire("charlie").await.is_ok());
@@ -903,7 +906,7 @@ mod tests {
 
         // Drain alice's only token; her entry is now in the LRU map.
         assert!(limiter.acquire("alice").await.is_ok());
-        assert!(matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded)));
+        assert_matches!(limiter.acquire("alice").await, Err(BridgeError::RateLimitExceeded));
 
         // Insert two more keys to push alice out of the LRU map.
         assert!(limiter.acquire("bob").await.is_ok());

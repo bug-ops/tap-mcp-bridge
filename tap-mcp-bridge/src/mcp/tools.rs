@@ -288,6 +288,8 @@ fn parse_merchant_url_with_policy(url_str: &str, allow_loopback: bool) -> Result
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -311,8 +313,9 @@ mod tests {
     #[test]
     fn test_parse_merchant_url_requires_https() {
         let url = parse_merchant_url("http://merchant.com");
-        assert!(
-            matches!(url, Err(BridgeError::InvalidMerchantUrl(_))),
+        assert_matches!(
+            url,
+            Err(BridgeError::InvalidMerchantUrl(_)),
             "expected InvalidMerchantUrl error for HTTP URL"
         );
         if let Err(BridgeError::InvalidMerchantUrl(msg)) = url {
@@ -323,8 +326,9 @@ mod tests {
     #[test]
     fn test_parse_merchant_url_rejects_localhost() {
         let url = parse_merchant_url("https://localhost:3000");
-        assert!(
-            matches!(url, Err(BridgeError::InvalidMerchantUrl(_))),
+        assert_matches!(
+            url,
+            Err(BridgeError::InvalidMerchantUrl(_)),
             "expected InvalidMerchantUrl error for localhost URL"
         );
         if let Err(BridgeError::InvalidMerchantUrl(msg)) = url {
@@ -371,13 +375,13 @@ mod tests {
     #[test]
     fn test_parse_merchant_url_with_policy_default_rejects_http_loopback() {
         let url = parse_merchant_url_with_policy("http://127.0.0.1:1234", false);
-        assert!(matches!(url, Err(BridgeError::InvalidMerchantUrl(_))));
+        assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_default_rejects_https_loopback() {
         let url = parse_merchant_url_with_policy("https://localhost:1234", false);
-        assert!(matches!(url, Err(BridgeError::InvalidMerchantUrl(_))));
+        assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
@@ -403,13 +407,13 @@ mod tests {
         // The override is scoped to loopback hosts — plaintext to a remote host
         // remains rejected even with allow_loopback=true.
         let url = parse_merchant_url_with_policy("http://merchant.com", true);
-        assert!(matches!(url, Err(BridgeError::InvalidMerchantUrl(_))));
+        assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
     fn test_parse_merchant_url_with_policy_loopback_still_rejects_ws() {
         let url = parse_merchant_url_with_policy("ws://127.0.0.1:1234", true);
-        assert!(matches!(url, Err(BridgeError::InvalidMerchantUrl(_))));
+        assert_matches!(url, Err(BridgeError::InvalidMerchantUrl(_)));
     }
 
     #[test]
@@ -486,7 +490,7 @@ mod tests {
     #[test]
     fn test_validate_path_id_rejects_traversal_segments() {
         let err = validate_path_id("../../admin", "item_id").unwrap_err();
-        assert!(matches!(err, BridgeError::InvalidInput(msg) if msg.contains("item_id")));
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("item_id"));
         assert!(validate_path_id("..", "order_id").is_err());
         assert!(validate_path_id(".", "order_id").is_err());
     }
@@ -505,7 +509,7 @@ mod tests {
     #[test]
     fn test_validate_path_id_empty() {
         let err = validate_path_id("", "subscription_id").unwrap_err();
-        assert!(matches!(err, BridgeError::InvalidInput(msg) if msg.contains("subscription_id")));
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("subscription_id"));
     }
 
     #[test]
@@ -515,6 +519,6 @@ mod tests {
 
         let too_long = "a".repeat(65);
         let err = validate_path_id(&too_long, "plan_id").unwrap_err();
-        assert!(matches!(err, BridgeError::InvalidInput(msg) if msg.contains("64")));
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("64"));
     }
 }

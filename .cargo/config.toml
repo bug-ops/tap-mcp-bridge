@@ -1,8 +1,9 @@
 # Cargo configuration for tap-mcp-bridge
 
 [build]
-# Show warnings by default
 rustflags = []
+# Deny lint warnings like CI does; escape hatch: CARGO_BUILD_WARNINGS=warn or --config 'build.warnings="warn"'.
+warnings = "deny"
 
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"

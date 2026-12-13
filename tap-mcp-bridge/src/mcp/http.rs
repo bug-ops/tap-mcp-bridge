@@ -350,6 +350,8 @@ pub fn build_url_with_query(base_path: &str, params: &[(&str, &str)]) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     /// Serves one canned `200` response and returns the raw request it received.
@@ -451,7 +453,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(matches!(&error, BridgeError::HttpError(e) if e.is_timeout()), "{error:?}");
+        assert_matches!(&error, BridgeError::HttpError(e) if e.is_timeout(), "{error:?}");
         assert!(is_retryable(&error));
         let mut nonces = std::collections::HashSet::new();
         while let Ok(sent) = requests.try_recv() {
@@ -487,7 +489,7 @@ mod tests {
                 send_with_retry(&HTTP_CLIENT, &signer(), &url, &get, None, &RetryPolicy::default())
                     .await
                     .unwrap_err();
-            assert!(matches!(error, BridgeError::MerchantStatus { .. }), "{error:?}");
+            assert_matches!(error, BridgeError::MerchantStatus { .. }, "{error:?}");
         }
     }
 
@@ -696,7 +698,7 @@ mod tests {
     #[test]
     fn test_reject_path_traversal_rejects_double_dot() {
         let err = reject_path_traversal("/cart/items/../../admin").unwrap_err();
-        assert!(matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal")));
+        assert_matches!(err, BridgeError::InvalidInput(msg) if msg.contains("traversal"));
         assert!(reject_path_traversal("/orders/..").is_err());
         assert!(reject_path_traversal("../etc/passwd").is_err());
     }

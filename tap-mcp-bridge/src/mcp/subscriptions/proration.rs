@@ -174,6 +174,8 @@ pub fn calculate_next_billing_date(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     // ========================================================================
@@ -223,7 +225,7 @@ mod tests {
 
         let result = calculate_credit(start, end, change, amount);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::ProrationError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::ProrationError(_));
     }
 
     #[test]

@@ -325,6 +325,8 @@ impl Transport for HttpTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -387,7 +389,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidMerchantUrl(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidMerchantUrl(_));
     }
 
     #[test]
@@ -413,7 +415,7 @@ mod tests {
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
         // Now rejects file:// URLs due to HTTPS-only policy
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[tokio::test]
@@ -553,7 +555,7 @@ mod tests {
         let result = transport.get(&signer, ctx).await;
         // Now rejects paths without leading slash
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[tokio::test]
@@ -627,7 +629,7 @@ mod tests {
         let http_url = Url::parse("http://example.com").unwrap();
         let result = validate_url(&http_url);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]
@@ -657,7 +659,7 @@ mod tests {
     fn test_sanitize_path_traversal_blocked() {
         let result = sanitize_path("/../etc/passwd");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
 
         let result = sanitize_path("/api/../config");
         assert!(result.is_err());
@@ -674,7 +676,7 @@ mod tests {
     fn test_sanitize_path_leading_slash_required() {
         let result = sanitize_path("api/users");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]
@@ -688,7 +690,7 @@ mod tests {
         // CRLF in header name
         let result = validate_header("X-Evil\r\n", "value");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
 
         // CRLF in header value
         let result = validate_header("X-Custom", "value\r\nEvil-Header: injected");
@@ -719,7 +721,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[tokio::test]
@@ -738,7 +740,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[tokio::test]
@@ -757,7 +759,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[tokio::test]
@@ -776,7 +778,7 @@ mod tests {
 
         let result = transport.get(&signer, ctx).await;
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::TransportError(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::TransportError(_));
     }
 
     #[test]

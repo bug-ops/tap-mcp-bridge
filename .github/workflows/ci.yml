@@ -20,7 +20,7 @@ env:
   RUST_BACKTRACE: short
   RUSTFLAGS: "-D warnings"
   RUSTUP_MAX_RETRIES: 10
-  RUST_VERSION: "1.94"
+  RUST_VERSION: "1.96"
 
 # Cancel previous runs on new push
 concurrency:

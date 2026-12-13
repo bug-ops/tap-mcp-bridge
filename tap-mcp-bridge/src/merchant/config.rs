@@ -560,6 +560,8 @@ pub enum PaginationStyle {
     reason = "test code uses unreachable for expected-path assertions"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -665,7 +667,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::OffsetBased));
+        assert_matches!(config.pagination, PaginationStyle::OffsetBased);
     }
 
     #[test]
@@ -676,7 +678,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::PageBased));
+        assert_matches!(config.pagination, PaginationStyle::PageBased);
     }
 
     #[test]
@@ -713,7 +715,7 @@ mod tests {
         assert!(config.endpoints.products.is_some());
         assert!(config.field_mappings.request.contains_key("consumer_id"));
         assert!(config.auth.is_some());
-        assert!(matches!(config.pagination, PaginationStyle::OffsetBased));
+        assert_matches!(config.pagination, PaginationStyle::OffsetBased);
     }
 
     #[test]
@@ -765,7 +767,7 @@ mod tests {
         "#;
 
         let config: MerchantConfig = toml::from_str(toml).unwrap();
-        assert!(matches!(config.pagination, PaginationStyle::CursorBased));
+        assert_matches!(config.pagination, PaginationStyle::CursorBased);
     }
 
     #[test]
@@ -1194,7 +1196,7 @@ mod tests {
         let auth = AuthConfig::Bearer { env_var: "TOKEN".to_owned() };
         for secret in [None, Some(""), Some("s3cr3t\r\nX: y")] {
             let error = auth.resolve_with(|_| secret.map(str::to_owned)).unwrap_err();
-            assert!(matches!(error, BridgeError::MerchantConfigError(_)), "{error:?}");
+            assert_matches!(error, BridgeError::MerchantConfigError(_), "{error:?}");
             assert!(!error.to_string().contains("s3cr3t"), "{error}");
         }
     }

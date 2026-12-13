@@ -321,6 +321,8 @@ impl MetricUsage {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     // ========================================================================
@@ -337,7 +339,7 @@ mod tests {
     fn test_plan_id_empty_rejected() {
         let result = PlanId::new("");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -345,7 +347,7 @@ mod tests {
         let long_id = "a".repeat(65);
         let result = PlanId::new(long_id);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -366,7 +368,7 @@ mod tests {
     fn test_plan_id_rejects_path_traversal() {
         let result = PlanId::new("../etc/passwd");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidPlanId(_));
     }
 
     #[test]
@@ -395,7 +397,7 @@ mod tests {
     fn test_subscription_id_empty_rejected() {
         let result = SubscriptionId::new("");
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_));
     }
 
     #[test]
@@ -403,7 +405,7 @@ mod tests {
         let long_id = "b".repeat(65);
         let result = SubscriptionId::new(long_id);
         assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_)));
+        assert_matches!(result.unwrap_err(), BridgeError::InvalidSubscriptionId(_));
     }
 
     #[test]

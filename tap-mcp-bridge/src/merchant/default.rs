@@ -123,6 +123,8 @@ impl MerchantApi for DefaultMerchant {
     reason = "test code uses unreachable for expected-path assertions"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -439,10 +441,7 @@ mod tests {
             pagination = "page_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_page).unwrap();
-        assert!(matches!(
-            merchant.config().pagination,
-            crate::merchant::PaginationStyle::PageBased
-        ));
+        assert_matches!(merchant.config().pagination, crate::merchant::PaginationStyle::PageBased);
 
         let toml_offset = r#"
             name = "Test"
@@ -450,10 +449,10 @@ mod tests {
             pagination = "offset_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_offset).unwrap();
-        assert!(matches!(
+        assert_matches!(
             merchant.config().pagination,
             crate::merchant::PaginationStyle::OffsetBased
-        ));
+        );
 
         let toml_cursor = r#"
             name = "Test"
@@ -461,9 +460,9 @@ mod tests {
             pagination = "cursor_based"
         "#;
         let merchant = DefaultMerchant::from_toml(toml_cursor).unwrap();
-        assert!(matches!(
+        assert_matches!(
             merchant.config().pagination,
             crate::merchant::PaginationStyle::CursorBased
-        ));
+        );
     }
 }

@@ -296,6 +296,8 @@ impl TapVerifier {
     reason = "test code uses panic for assertion on unexpected errors"
 )]
 mod tests {
+    use std::assert_matches;
+
     use ed25519_dalek::SigningKey;
 
     use super::*;
@@ -367,7 +369,7 @@ mod tests {
             &verifying_key,
         );
 
-        assert!(matches!(result, Err(BridgeError::ReplayAttack)));
+        assert_matches!(result, Err(BridgeError::ReplayAttack));
     }
 
     /// Regression for issue #153: under LRU eviction, capacity+1 fresh nonces
@@ -425,8 +427,9 @@ mod tests {
         // 3. Replay the original nonce. It MUST be detected as a replay; the LRU bug returned Ok
         //    here.
         let replayed = verify(&original);
-        assert!(
-            matches!(replayed, Err(BridgeError::ReplayAttack)),
+        assert_matches!(
+            replayed,
+            Err(BridgeError::ReplayAttack),
             "post-flood replay must be rejected, got {replayed:?}"
         );
     }
@@ -470,8 +473,9 @@ mod tests {
             .sign_request("POST", "merchant.com", "/checkout", b"test", InteractionType::Checkout)
             .unwrap();
         let result = verify(&overflow);
-        assert!(
-            matches!(result, Err(BridgeError::ReplayCacheSaturated)),
+        assert_matches!(
+            result,
+            Err(BridgeError::ReplayCacheSaturated),
             "saturated cache must reject fresh requests, got {result:?}"
         );
     }

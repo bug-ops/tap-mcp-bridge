@@ -483,7 +483,7 @@ pub enum CircuitBreakerError<E> {
     reason = "test code uses these patterns for readability and assertion"
 )]
 mod tests {
-    use std::sync::Arc;
+    use std::{assert_matches, sync::Arc};
 
     use tokio::time::advance;
 
@@ -547,7 +547,7 @@ mod tests {
         // Next request should be rejected
         let result = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
 
-        assert!(matches!(result, Err(CircuitBreakerError::Open)));
+        assert_matches!(result, Err(CircuitBreakerError::Open));
     }
 
     #[tokio::test(start_paused = true)]
@@ -675,10 +675,7 @@ mod tests {
 
         // Circuit should still be in a valid state
         let state = breaker.state();
-        assert!(matches!(
-            state,
-            CircuitState::Closed | CircuitState::Open | CircuitState::HalfOpen
-        ));
+        assert_matches!(state, CircuitState::Closed | CircuitState::Open | CircuitState::HalfOpen);
     }
 
     #[test]
@@ -742,7 +739,7 @@ mod tests {
         // Should remain open since timeout hasn't expired
         let result = breaker.call(|| async { Ok::<_, String>("success".to_string()) }).await;
 
-        assert!(matches!(result, Err(CircuitBreakerError::Open)));
+        assert_matches!(result, Err(CircuitBreakerError::Open));
         assert_eq!(breaker.state(), CircuitState::Open);
     }
 

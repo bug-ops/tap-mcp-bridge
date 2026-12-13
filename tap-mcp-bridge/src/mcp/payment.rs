@@ -332,6 +332,8 @@ pub async fn process_payment_rate_limited(
     reason = "tests use unreachable! for exhaustive pattern matching"
 )]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -345,7 +347,7 @@ mod tests {
         };
 
         let payment_method: PaymentMethod = params.try_into().unwrap();
-        assert!(matches!(payment_method, PaymentMethod::Card(_)));
+        assert_matches!(payment_method, PaymentMethod::Card(_));
     }
 
     #[test]
@@ -387,7 +389,7 @@ mod tests {
         };
 
         let payment_method: PaymentMethod = params.try_into().unwrap();
-        assert!(matches!(payment_method, PaymentMethod::BankAccount(_)));
+        assert_matches!(payment_method, PaymentMethod::BankAccount(_));
     }
 
     #[test]
@@ -419,7 +421,7 @@ mod tests {
         };
 
         let payment_method: PaymentMethod = params.try_into().unwrap();
-        assert!(matches!(payment_method, PaymentMethod::DigitalWallet(_)));
+        assert_matches!(payment_method, PaymentMethod::DigitalWallet(_));
     }
 
     #[test]
@@ -492,7 +494,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::Card { .. }));
+        assert_matches!(params, PaymentMethodParams::Card { .. });
     }
 
     #[test]
@@ -506,7 +508,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::BankAccount { .. }));
+        assert_matches!(params, PaymentMethodParams::BankAccount { .. });
     }
 
     #[test]
@@ -519,7 +521,7 @@ mod tests {
         }"#;
 
         let params: PaymentMethodParams = serde_json::from_str(json).unwrap();
-        assert!(matches!(params, PaymentMethodParams::DigitalWallet { .. }));
+        assert_matches!(params, PaymentMethodParams::DigitalWallet { .. });
     }
 
     #[test]
@@ -594,7 +596,7 @@ mod tests {
             merchant_public_key_pem: "test-key-pem".to_owned(),
         };
 
-        assert!(matches!(params.payment_method, PaymentMethodParams::BankAccount { .. }));
+        assert_matches!(params.payment_method, PaymentMethodParams::BankAccount { .. });
     }
 
     #[test]
@@ -611,7 +613,7 @@ mod tests {
             merchant_public_key_pem: "pem-key".to_owned(),
         };
 
-        assert!(matches!(params.payment_method, PaymentMethodParams::DigitalWallet { .. }));
+        assert_matches!(params.payment_method, PaymentMethodParams::DigitalWallet { .. });
     }
 
     #[test]
@@ -670,10 +672,10 @@ mod tests {
         for _ in 0..3 {
             assert!(PAYMENT_RATE_LIMITER.acquire(&alice).await.is_ok());
         }
-        assert!(matches!(
+        assert_matches!(
             PAYMENT_RATE_LIMITER.acquire(&alice).await,
             Err(BridgeError::RateLimitExceeded)
-        ));
+        );
 
         // Bob must not be throttled by alice's exhaustion.
         assert!(

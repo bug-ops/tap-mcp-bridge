@@ -1,4 +1,4 @@
-ARG RUST_VERSION=1.91.1
+ARG RUST_VERSION=1.96
 # Build stage
 FROM rust:${RUST_VERSION}-slim-bookworm AS builder
 
