@@ -1,6 +1,6 @@
 # Spec 015 — `merchant` Subsystem: Merchant API Abstraction and TOML Configuration
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch, the merchant auth changes, OAuth2 and the merchant routing batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch, the merchant auth changes, OAuth2, the merchant routing batch and #410)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -114,6 +114,7 @@ attack patterns before use.
 | The token endpoint fails, redirects or returns an unusable response | `BridgeError::TokenEndpoint`; the merchant request is not sent (FR-17) |
 | The merchant answers 401 to a request with an OAuth2 token | The `MerchantStatus` error is returned and the token is dropped (FR-16) |
 | A merchant's response omits a field the `FieldMapper` expects | Behavior is implementation-specific per `MerchantApi` impl; `DefaultMerchant`'s conversions are the reference behavior, not enforced generically by the trait |
+| A merchant response holds a plan or subscription id outside the allowlist, or an address as an array | The response does not parse ([[014-mcp-tool-surface]] FR-30, FR-31) |
 
 ## 6. Agent Boundaries
 

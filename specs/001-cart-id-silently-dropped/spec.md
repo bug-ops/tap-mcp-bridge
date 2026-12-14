@@ -1,6 +1,6 @@
 # Spec 001 — `update_cart_item` and `remove_from_cart` silently drop required `cart_id`
 
-**Status**: Draft
+**Status**: Resolved (#132). The Problem Statement describes the code before the fix
 **Priority**: P1 (High)
 **Type**: Bug fix
 **Owner**: TBD

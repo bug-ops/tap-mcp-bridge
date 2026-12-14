@@ -1,6 +1,6 @@
 # Spec 003 — `process_payment_rate_limited` is process-global despite "per consumer" claim
 
-**Status**: Draft
+**Status**: Resolved (#141, Position A). The Problem Statement describes the code before the fix
 **Priority**: P1 (Bug — degraded UX / contract violation / multi-tenant DoS surface)
 **Type**: Bug fix or doc correction (depends on chosen direction)
 **Owner**: TBD

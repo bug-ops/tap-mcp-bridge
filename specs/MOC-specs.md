@@ -37,15 +37,15 @@ Note: #150 (TOML validator bundle) had no separate spec — issue body covered t
 
 | Spec | Subsystem | Status | Discovered |
 |------|-----------|--------|-----------|
-| [012](012-tap-protocol-implementation/spec.md) | `tap` — RFC 9421 signatures, JWK/JWT, ACRO/APC | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [012](012-tap-protocol-implementation/spec.md) | `tap` — RFC 9421 signatures, JWK/JWT, ACRO/APC | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
 | [013](013-jwe-encryption/spec.md) | `jwe` — RFC 7516 compact serialization for APC | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [014](014-mcp-tool-surface/spec.md) | `mcp` — TAP operations exposed as callable tools | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [015](015-merchant-abstraction/spec.md) | `merchant` — `MerchantApi` abstraction + TOML config | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [016](016-transport-layer/spec.md) | `transport` — sealed HTTP transport abstraction | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [017](017-reliability-patterns/spec.md) | `reliability` — retry with backoff, circuit breaker | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [018](018-security-hardening/spec.md) | `security` — rate limiting, audit logging | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [019](019-observability/spec.md) | `observability` — logging, health checks, metrics (`tap-mcp-server`) | Documented (as-built; metrics unwired; updated 2026-12-13) | Specs migration, 2026-08-08 |
-| [020](020-tap-mcp-server-binary/spec.md) | `tap-mcp-server` — MCP stdio server binary | Documented (as-built; updated 2026-12-13) | Specs migration, 2026-08-08 |
+| [014](014-mcp-tool-surface/spec.md) | `mcp` — TAP operations exposed as callable tools | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [015](015-merchant-abstraction/spec.md) | `merchant` — `MerchantApi` abstraction + TOML config | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [016](016-transport-layer/spec.md) | `transport` — sealed HTTP transport abstraction | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [017](017-reliability-patterns/spec.md) | `reliability` — retry with backoff, circuit breaker | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [018](018-security-hardening/spec.md) | `security` — rate limiting, audit logging | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [019](019-observability/spec.md) | `observability` — logging, health checks, metrics (`tap-mcp-server`) | Documented (as-built; metrics unwired; updated 2026-12-14) | Specs migration, 2026-08-08 |
+| [020](020-tap-mcp-server-binary/spec.md) | `tap-mcp-server` — MCP stdio server binary | Documented (as-built; updated 2026-12-14) | Specs migration, 2026-08-08 |
 
 Changes to a spec are recorded as deltas under its `changes/archive/`
 directory. The hardening batch of 2026-12-13 updated 011-020; its open gaps are
@@ -67,6 +67,10 @@ The merchant routing batch of 2026-12-14 updated 009, 012 and 014-020: the tools
 apply merchant endpoints, field mappings, pagination and subscription settings
 (closes #367, #372-#374, #376-#381, #384-#387, #389, #390, #392, #393, #395;
 open follow-ups #397-#405).
+
+The log and id hardening of 2026-12-14 (PR #410) updated 014-016 and 018-020
+(closes #397, #398, #402, #405; open follow-ups #407, #408). Its CI and release
+workflow changes (#399-#401, #403, #404) have no spec; #409 stays open.
 
 No root-level BRD/SRS/NFR was added: `README.md` and `tap-mcp-bridge/src/lib.rs`'s
 module-level rustdoc already cover product-level WHAT/WHY at a level judged

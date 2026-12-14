@@ -1,6 +1,6 @@
 # Spec 020 — `tap-mcp-server` Binary: MCP Stdio Server Exposing TAP Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing, the merchant auth changes, the rmcp 3.13 upgrade and the merchant routing batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and RSA-PSS signing, the merchant auth changes, the rmcp 3.13 upgrade, the merchant routing batch and #410)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -47,6 +47,7 @@ against, with shutdown on Ctrl-C or when stdin closes.
 | Per-tool request wrapper structs | e.g. `CheckoutRequest`, `BrowseRequest` | derive `Deserialize + JsonSchema`; map into the corresponding `mcp::*Params` type |
 | `ConsumerContextArgs` | Consumer context flattened into the tools that send an ACRO | `add_to_cart`, `update_cart_item`, `create_order` and `process_payment` do not take it |
 | `PaymentMethodRequest` | Describes only the JSON schema of `payment_method` | the server deserializes straight into the library's `PaymentMethodParams`; the `tools/list` schema is unchanged |
+| `AddressRequest` | Describes only the JSON schema of `shipping_address`/`billing_address` | the server deserializes straight into the library `Address`, object only ([[014-mcp-tool-surface]] FR-30) |
 | `EmptyRequest` | Zero-field request marker for parameterless tools | Declared as `struct EmptyRequest {}` (brace form), not a unit struct |
 | `stdio` transport | Line filter on stdin and redaction of invalid-params errors around `rmcp`'s codec | replacements keep the length of the line; all other bytes are unchanged |
 

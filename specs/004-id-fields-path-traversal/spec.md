@@ -1,6 +1,6 @@
 # Spec 004 — id-fields embedded in URL paths via `format!()` enable path-traversal
 
-**Status**: Draft
+**Status**: Resolved (#143, Position A + defense-in-depth). The Problem Statement describes the code before the fix
 **Priority**: P1 (Bug — broken functionality on strict TAP merchants / security on loose merchants; systemic across 12+ tool functions)
 **Type**: Bug fix + input validation
 **Owner**: TBD

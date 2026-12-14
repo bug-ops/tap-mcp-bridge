@@ -1,13 +1,13 @@
 # Shopify-Style Merchant Configuration
 #
 # Example configuration for merchants using Shopify-like API conventions.
-# Uses GraphQL-style naming and cursor-based pagination.
+# Uses Shopify-style field names and cursor-based pagination.
 
 name = "Shopify-Style Store"
 base_url = "https://mystore.myshopify.com"
 api_prefix = "/admin/api/2024-01"
 
-# Shopify uses cursor-based pagination
+# Shopify uses cursor-based pagination. The bridge requests the first page only and sends no cursor.
 pagination = "cursor_based"
 
 [endpoints]

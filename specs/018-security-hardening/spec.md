@@ -1,6 +1,6 @@
 # Spec 018 — `security` Subsystem: Rate Limiting and Audit Logging
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch the merchant auth changes and the merchant routing batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch the merchant auth changes, the merchant routing batch and #410)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -30,7 +30,7 @@ authentication failures, rate-limit hits) for later forensic review.
 `RateLimiter`/`KeyedRateLimiter` give per-process or per-key request-rate
 control; `RateLimitedSigner` wraps `TapSigner` so signing itself can be
 rate-limited; `AuditEvent`/`audit_log` give a consistent, redaction-aware
-logging path for security events.
+logging path for security events. The library and `tap-mcp-server` do not emit audit events themselves: `audit_log` and the `audit!` macro are for embedders.
 
 ### Out of Scope
 
@@ -57,13 +57,14 @@ logging path for security events.
 | FR-2 | WHEN `KeyedRateLimiter::acquire(key)` is called for a key not yet tracked THE SYSTEM SHALL create a fresh bucket for that key, evicting the least-recently-used tracked key if the configured capacity is exceeded | must |
 | FR-3 | WHEN an `AuditEvent` is constructed with a consumer ID THE SYSTEM SHALL recommend (via `redact_consumer_id`) pre-redaction before attaching it to `AuditDetails` | should |
 | FR-4 | WHEN `redact_sensitive` processes any string containing card numbers, CVV, or SSN-shaped data THE SYSTEM SHALL redact it without panicking | must |
-| FR-5 | WHEN a rate limit is exceeded THE SYSTEM SHALL itself emit an audit event (`RateLimitExceeded` `AuditEventType`), so rate-limit hits are forensically visible | should |
+| FR-5 | WHEN `RateLimiter::acquire` refuses a call THE SYSTEM SHALL log a `warn` event; it does not emit an audit event, although `AuditEventType::RateLimitExceeded` exists for callers | should |
 | FR-6 | THE SYSTEM SHALL write audit logs to a separate `tracing` target from general application logs, allowing independent filtering | must |
 | FR-7 | WHEN `redact_consumer_id` receives any string THE SYSTEM SHALL mask it, keeping the last 4 characters of a longer identifier and dropping the prefix when keeping it would hide nothing (`abc-1234` becomes `****1234`) | must |
 | FR-8 | WHEN the `process_payment` MCP tool is called THE SYSTEM SHALL apply rate limiting before processing the payment | must |
 | FR-9 | WHEN `tap-mcp-server` receives a call of any of its 11 merchant tools THE SYSTEM SHALL first take a token from one server-wide `RateLimiter` (`RateLimitConfig::default()`), before a merchant is selected, and SHALL reject a limited call without contacting a merchant; `process_payment` also keeps its per-consumer limit | must |
 | FR-10 | WHEN a `RateLimiter` refills THE SYSTEM SHALL use integer arithmetic and keep the fraction of time not yet turned into tokens, so that the tokens admitted over an interval do not exceed `burst_size + floor(rate * interval)` and no refill is lost by frequent calls; a full bucket banks no time | must |
 | FR-11 | WHEN `requests_per_second` is 0 THE SYSTEM SHALL never refill, and `acquire_blocking` on an empty bucket SHALL stay pending instead of panicking | must |
+| FR-12 | WHEN `log_url` receives a client-supplied URL THE SYSTEM SHALL return scheme, host, port and path without userinfo or query, and `<unparsable URL>` for a value that is not a URL with a host or whose `@` does not clearly end its userinfo | must |
 
 ## 4. Non-Functional Requirements
 
@@ -96,6 +97,8 @@ logging path for security events.
 - Bypass rate limiting for a production call path without an explicit, reviewed justification
 
 ## 7. Open Questions
+
+Open gaps: `redact_consumer_id` leaves everything before the first `-` unmasked, however long (#408). No production path calls `audit_log`, so the audit trail is empty unless an embedder writes it.
 
 - `[NEEDS CLARIFICATION: should AuditEvent's consumer_id field require pre-redacted input at the type level (e.g. a RedactedConsumerId newtype) rather than relying on callers to remember to call redact_consumer_id? Current FR-3 is a "should", not enforced by the type system.]`
 

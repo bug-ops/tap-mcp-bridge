@@ -4,7 +4,7 @@
 
 **tap-mcp-bridge** is a Rust library (Edition 2024) that bridges Visa's Trusted Agent Protocol (TAP) with Anthropic's Model Context Protocol (MCP), enabling AI agents to securely authenticate with TAP-protected merchants.
 
-**Current Status**: Production-ready with 100% TAP compliance (18/18 requirements)
+**Toolchain**: MSRV 1.96; `rust-toolchain.toml` pins `nightly-2026-08-14`. See `CONTRIBUTING.md` for checks and CI.
 
 ## Core Development Philosophy
 
@@ -87,6 +87,8 @@ pub type Result<T> = std::result::Result<T, BridgeError>;
 ## Soundness & Unsafe Code
 
 ### Unsafe Code Rules
+- The workspace denies `unsafe_code`; an exception needs `#[expect(unsafe_code, reason = "...")]` on the smallest item
+- Suppress lints with `#[expect(..., reason = "...")]`, not `#[allow]`
 - Only use `unsafe` when absolutely necessary (novel abstractions, FFI, performance-critical)
 - All `unsafe` blocks MUST include plain-text safety reasoning
 - Unsound code is NEVER acceptable
@@ -125,7 +127,7 @@ cargo test --doc --all-features
 ### Secrets Management
 - Never log or expose private keys
 - Redact sensitive data from error messages and logs
-- Use `secrecy::Secret` for in-memory secrets (when implemented)
+- Use `secrecy::SecretString` for in-memory secrets
 
 ### Input Validation
 ```rust
@@ -140,8 +142,8 @@ pub fn checkout(merchant_url: &str) -> Result<()> {
 ```
 
 ### Signature Generation
-- Use Ed25519 for TAP signatures (RFC 9421)
-- Include required components: `@method`, `@authority`, `@path`, `content-digest`
+- Sign with Ed25519 (default) or RSA-PSS-SHA256 (RFC 9421)
+- Include required components: `@method`, `@authority`, `@path`, `@query`, `content-digest`
 - Compute JWK thumbprints per RFC 7638
 - Add `Signature-Agent` header with agent directory URL
 
@@ -181,18 +183,7 @@ cargo +nightly miri test
 
 ## Module Organization
 
-### Start Minimal
-```
-src/
-├── lib.rs              # Public API surface
-├── error.rs            # Error types (add variants as needed)
-├── tap/                # TAP protocol (implement only what's needed)
-│   ├── mod.rs
-│   └── signer.rs       # RFC 9421 signature generation
-└── mcp/                # MCP server (minimal tool set)
-    ├── mod.rs
-    └── tools.rs        # Single critical tool first
-```
+Library modules in `tap-mcp-bridge/src/`: `tap/`, `mcp/`, `merchant/`, `transport/`, `reliability/`, `security/`, `error.rs`. The binary is in `tap-mcp-server/src/`.
 
 ### Growth Principle
 - Start with single-file modules
@@ -283,13 +274,12 @@ unsafe {
 ### MVP Approach
 - Ignore performance until it becomes a validated problem
 - No premature optimization
-- No benchmarking infrastructure until bottleneck identified
 - Simple, readable code over clever optimizations
 
 ### When Performance Matters
 - Profile first: `cargo build --timings`
 - Optimize identified bottlenecks only
-- Add benchmarks for critical paths
+- Add benchmarks for critical paths (`tap-mcp-bridge/benches/`)
 
 ## Logging and Observability
 
@@ -337,12 +327,12 @@ error!("Signature generation failed: {}", err);
 - Authentication via RFC 9421 HTTP Message Signatures
 - Ed25519 signatures on HTTP requests
 - Required headers: `Signature`, `Signature-Input`, `Signature-Agent`
-- Parameters: `consumer_id`, `intent`, `location` (query params)
+- Query parameters include `consumer_id` and `intent`; see `docs/MCP_INTEGRATION.md`
 
 ### MCP Integration
 - Expose TAP operations as MCP tools
 - JSON-RPC 2.0 over stdio/HTTP
-- Implements: `checkout_with_tap`, `browse_merchant`
+- 12 tools, listed in `README.md`
 
 ### Security-Critical Components
 1. **TapSigner** - RFC 9421 signature generation (core security risk)

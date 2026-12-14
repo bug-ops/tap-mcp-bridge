@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "tap-mcp-bridge"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "tap-mcp-server"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

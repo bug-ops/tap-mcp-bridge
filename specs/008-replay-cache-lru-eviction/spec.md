@@ -1,6 +1,6 @@
 # Spec 008 — `TapVerifier`'s LRU eviction creates a replay-protection bypass
 
-**Status**: Draft
+**Status**: Resolved (#155, Position B). The Problem Statement describes the code before the fix
 **Priority**: P2 (Bug — replay protection has a knowable bypass; security-relevant, downstream-consumer impact)
 **Type**: Bug fix (architecture: eviction policy)
 **Owner**: TBD

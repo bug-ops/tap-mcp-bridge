@@ -1,6 +1,6 @@
 # Spec 007 — `TAP_SIGNING_KEY` validator accepts all-zero / all-ones / low-entropy seeds
 
-**Status**: Draft
+**Status**: Resolved (#151, all-byte-equal rejection per Position A). The Problem Statement describes the code before the fix
 **Priority**: P2 (Bug — operational hazard: operator misconfiguration leads to silent impersonation surface)
 **Type**: Bug fix (input validation hardening)
 **Owner**: TBD
