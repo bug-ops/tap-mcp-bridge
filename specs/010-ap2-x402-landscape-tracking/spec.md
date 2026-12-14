@@ -1,6 +1,6 @@
 # Spec 010 — Track Google Agent Payments Protocol (AP2) and its x402 crypto-payment extension as an emerging parallel standard to Visa TAP
 
-**Status**: Draft
+**Status**: Open — tracking
 **Priority**: P4 (Nice-to-have — awareness/tracking item, no urgency, not an active gap)
 **Type**: Research finding — competitive landscape / ecosystem evolution
 **Owner**: TBD

@@ -18,6 +18,7 @@ pagination = "page_based"
 # Endpoint Configuration
 # All endpoints are optional - defaults shown below
 [endpoints]
+catalog = "/catalog"
 products = "/products"
 product = "/products/{id}"
 cart = "/cart"

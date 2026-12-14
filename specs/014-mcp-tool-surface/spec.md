@@ -1,6 +1,6 @@
 # Spec 014 — `mcp` Subsystem: TAP Operations Exposed as Callable Tools
 
-**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes the merchant auth changes and the merchant routing batch)
+**Status**: Documented (as-built; updated 2026-12-13 for the hardening batch and the wire/transport changes the merchant auth changes, the merchant routing batch and #410)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -55,7 +55,7 @@ implemented exactly once.
 | `CurrencyCode` | Validated currency type | three ASCII letters in any case, normalized to uppercase |
 | `Money` | Amount paired with its currency, private fields | used by `PaymentResult`, `calculate_credit`, `calculate_charge`; `UsageSummary` and `ProrationPreview` hold one `currency` and `Decimal` amounts, paired by their `money(amount)` method; cart, order and product amounts are not paired |
 | `PaymentMethodParams` | Payment method supplied by the caller | card number, CVV, account number, routing number and wallet token are `secrecy::SecretString` |
-| `PlanId` / `SubscriptionId` | Validated newtype IDs (1-64 ASCII alphanumerics, `-`, `_`) | built with `::new()` at every tool entry; their derived `Deserialize` skips the check (#397) |
+| `PlanId` / `SubscriptionId` | Validated newtype IDs (1-64 ASCII alphanumerics, `-`, `_`) | every construction path, deserialization included, goes through `::new()` |
 | `CartId` / `ProductId` / `VariantId` / `OrderId` / `ItemId` | `ResourceId<K>` phantom-tagged ids, same allowlist | checked by `new` and on deserialization; no `Default` or `From<&str>` |
 | `Subscription<State>` | Typestate-pattern subscription; `State ∈ {Trial, Active, Paused, PastDue, Canceled, Expired}` | consuming transition methods return the next state type, making illegal transitions a compile error |
 | `PricingModel` | Flat / Tiered / PerSeat / Usage / Hybrid pricing | `minimum_price() -> Result<Decimal>`; `SubscriptionPlan::minimum_price() -> Result<Money>` |
@@ -72,7 +72,7 @@ implemented exactly once.
 | FR-6 | WHEN `validate_consumer_id` receives a consumer ID THE SYSTEM SHALL reject it unless non-empty, ≤64 characters, and composed only of alphanumerics, `-`, and `_` | must |
 | FR-7 | WHEN `parse_merchant_url` receives a merchant URL THE SYSTEM SHALL require HTTPS, EXCEPT WHEN the `TAP_ALLOW_LOOPBACK` environment variable is set to `1`, in which case `http://localhost` and `http://127.0.0.1` are also accepted | must |
 | FR-8 | WHEN a `Subscription<State>` transition method is called on a state that does not define that transition THE SYSTEM SHALL fail to compile (no runtime state-transition validation is needed for statically-known transitions) | must |
-| FR-9 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` (for a write answered with a 5xx, wrapped in `OutcomeUnknown`, FR-18) carrying the status and an excerpt of at most 512 bytes, with card numbers, CVV, SSN, JWT-shaped tokens and the echoed values of the request masked and control characters removed (the ACRO IP address, postal code and user agent, and every string of at least 4 characters in a sent JSON body, matched also when JSON-escaped, up to 4 levels), and SHALL label the excerpt as untrusted merchant output | must |
+| FR-9 | WHEN a merchant answers with a non-success status THE SYSTEM SHALL return `BridgeError::MerchantStatus` (for a write answered with a 5xx, wrapped in `OutcomeUnknown`, FR-18) carrying the status and an excerpt of at most 512 bytes, with card numbers, CVV, SSN, JWT-shaped tokens and the echoed values of the request masked and control characters removed (the ACRO IP address, postal code and user agent, and every string and number of at least 4 characters in a sent JSON body, matched also when JSON-escaped, up to 4 levels), and SHALL label the excerpt as untrusted merchant output | must |
 | FR-10 | WHEN a request carried merchant credentials THE SYSTEM SHALL NOT read or quote the error body | must |
 | FR-11 | WHEN a response body exceeds 4 MiB THE SYSTEM SHALL fail with `BridgeError::ResponseTooLarge` | must |
 | FR-12 | WHEN a non-GET request is answered 2xx with a response that cannot be read or parsed THE SYSTEM SHALL return the non-retryable `BridgeError::AcceptedResponseUnreadable` | must |
@@ -93,6 +93,8 @@ implemented exactly once.
 | FR-27 | WHEN object keys are renamed THE SYSTEM SHALL rename at every depth, keep the key order, never rename string values, ACRO, ID token or signature, and copy the value of `metadata` verbatim. Two keys with one resulting name SHALL fail: `FieldMappingError` for a request before signing, `MerchantError` without values for a read, `AcceptedResponseUnreadable` for a write | must |
 | FR-28 | WHEN a response that is mapped, paged for a non-page-based merchant, or answers a write under a custom mapping repeats a key in one object, at any depth, THE SYSTEM SHALL reject it | must |
 | FR-29 | WHEN a resolver returns a path without a leading `/`, with `?`, `#` or a trailing space, or one that `reject_path_traversal` refuses THE SYSTEM SHALL return `InvalidInput` and send nothing | must |
+| FR-30 | WHEN an `Address` is deserialized, from tool arguments or a merchant response, THE SYSTEM SHALL accept a JSON object only and refuse a positional array | must |
+| FR-31 | WHEN a `PlanId` or `SubscriptionId` is deserialized, including from a merchant response, THE SYSTEM SHALL apply the FR-24 allowlist and fail without quoting the value | must |
 
 ## 4. Non-Functional Requirements
 
@@ -130,7 +132,7 @@ implemented exactly once.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: `PlanId`/`SubscriptionId` deserialization skips the id allowlist (#397); addresses are accepted as positional arrays (#398); tool spans record unvalidated client strings (#402).
+No open gaps are tracked for this subsystem.
 
 ## 8. See Also
 

@@ -147,7 +147,7 @@ Container for consumer contextual data with agent signature.
   "idToken": "jwt-token",
   "contextualData": {
     "countryCode": "US",
-    "zipCode": "94103",
+    "zip": "94103",
     "ipAddress": "192.0.2.1",
     "deviceData": {
       "userAgent": "Mozilla/5.0...",
@@ -223,7 +223,7 @@ header.encrypted_key.iv.ciphertext.tag
 **Security**:
 
 - Payment data encrypted before transmission (PCI-DSS compliant)
-- Merchant's public key fetched from their JWKS endpoint
+- The caller supplies the merchant's RSA public key as PEM (`merchant_public_key_pem` in the `process_payment` tool)
 - Sensitive data zeroized in memory after encryption
 - Defense-in-depth: JWE (application-level) + TLS (transport-level)
 
@@ -348,7 +348,7 @@ There is no separate maximum age for `created`: `expires` and the validity windo
 ### 4. Payment Data Security
 
 - Payment credentials encrypted with JWE before transmission
-- Merchant's public key fetched from trusted JWKS endpoint
+- Obtain the merchant's public key from a trusted source; the bridge does not fetch it
 - Sensitive data (card numbers, CVV) zeroized after encryption
 - No plaintext payment data in logs or error messages
 
@@ -361,7 +361,7 @@ There is no separate maximum age for `created`: `expires` and the validity windo
 
 ## Compliance Status
 
-**TAP Compliance**: ✅ 100% (18/18 requirements)
+**TAP Compliance**: every requirement below is implemented.
 
 | Requirement | Status | Implementation |
 |-------------|--------|----------------|

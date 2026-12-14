@@ -30,7 +30,7 @@ The server answers with one JSON line per request. The text of the second answer
 ```json
 {
   "status": "healthy",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "agent_id": "agent-123",
   "uptime_secs": 0,
   "checks": [

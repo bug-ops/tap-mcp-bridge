@@ -21,7 +21,7 @@ Rust library and MCP server for Visa's Trusted Agent Protocol (TAP), enabling AI
 
 ```toml
 [dependencies]
-tap-mcp-bridge = "0.3"
+tap-mcp-bridge = "0.4"
 ```
 
 ### As MCP Server
@@ -161,12 +161,9 @@ An RSA key with bytes missing from, or added to, its PKCS#8 structure is rejecte
 
 Sign a checkout request. The signature covers the URL you send, so build the `RequestTarget` from that same URL.
 
-> [!IMPORTANT]
-> This example uses the unreleased API on `master`. The published 0.3.3 release has no `RequestTarget`, so depend on the Git repository until the next release.
-
 ```toml
 [dependencies]
-tap-mcp-bridge = { git = "https://github.com/bug-ops/tap-mcp-bridge", branch = "master" }
+tap-mcp-bridge = "0.4"
 ed25519-dalek = "3"
 url = "2"
 ```
@@ -201,7 +198,7 @@ The server exposes tools for AI agents:
 
 | Tool | Description |
 |------|-------------|
-| `checkout_with_tap` | Execute payment with TAP authentication |
+| `checkout_with_tap` | Send a checkout intent with TAP authentication (no payment data) |
 | `browse_merchant` | Browse merchant catalog with verified identity |
 | `verify_agent_identity` | Health check and agent verification |
 | `get_products` | Browse product catalog with filters |
@@ -282,7 +279,7 @@ Pluggable transport layer supporting multiple protocols:
 use tap_mcp_bridge::transport::{HttpTransport, HttpConfig, HttpVersion};
 
 // Default HTTP transport with connection pooling
-let transport = HttpTransport::new();
+let transport = HttpTransport::new()?;
 
 // HTTP/2 with custom configuration
 let config = HttpConfig {
@@ -305,8 +302,9 @@ let transport = HttpTransport::with_config(&config)?;
 
 - **Retry with backoff** — Exponential backoff for transient failures of `GET` requests without a JSON payload; requests that may change merchant state are sent once
 - **Circuit breaker** — Per-merchant-origin protection for those `GET` requests
+- **Unknown outcomes** — A write whose effect cannot be determined returns `BridgeError::OutcomeUnknown`; check the merchant state before you repeat it
 - **Rate limiting** — Token bucket limiter; the server applies one to all merchant tools
-- **Audit logging** — Structured security events with sensitive data redaction
+- **Audit logging** — Structured security events with sensitive data redaction, for your code to emit (`security::audit`)
 - **Replay protection** — UUID v4 nonce with TTL-driven, fail-closed cache validation
 
 ### Security
@@ -466,9 +464,7 @@ let merchant = DefaultSubscriptionMerchant::with_config(config)?;
 
 ```toml
 [transport]
-protocol = "http2"
-
-[transport.http]
+protocol = "http2"    # or "http"
 timeout_secs = 30
 connect_timeout_secs = 10
 pool_max_idle_per_host = 100
@@ -487,12 +483,12 @@ http_version = "http2"  # or "http1", "auto"
 
 ```bash
 # Install tools
-cargo install cargo-nextest cargo-make cargo-deny
+cargo install cargo-nextest cargo-make cargo-deny cargo-udeps
 
 # Quick verification
 cargo make pre-commit
 
-# Full test suite (490+ tests)
+# Full test suite
 cargo nextest run --all-features
 
 # Security audit

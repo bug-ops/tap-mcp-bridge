@@ -1,6 +1,6 @@
 # Spec 006 — #145 missed `mcp::tools::HTTP_CLIENT`; redirect leak persists for `browse_merchant` and `checkout_with_tap`
 
-**Status**: Draft
+**Status**: Resolved (#147). The Problem Statement describes the code before the fix
 **Priority**: P1 (Bug — same security exposure as #144 still active for two MCP tools)
 **Type**: Bug fix (one-line addition)
 **Owner**: TBD

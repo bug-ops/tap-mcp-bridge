@@ -1,6 +1,6 @@
 # Spec 019 — `observability` Subsystem: Logging, Health Checks, Metrics
 
-**Status**: Documented (as-built; metrics unwired; updated 2026-12-13 for the hardening batch and 2026-12-14 for the merchant routing batch)
+**Status**: Documented (as-built; metrics unwired; updated 2026-12-13 for the hardening batch and 2026-12-14 for the merchant routing batch and #410)
 **Priority**: N/A (subsystem documentation, not a fix)
 **Type**: Subsystem specification — documents existing behavior
 **Owner**: N/A
@@ -65,7 +65,7 @@ the actual request path.
 | FR-4 | WHEN `Metrics::to_prometheus` is called THE SYSTEM SHALL render counters in Prometheus text exposition format with names prefixed `tap_` (e.g. `tap_checkout_requests_total`) | must |
 | FR-5 | THE SYSTEM SHALL NOT currently construct or increment any `Metrics` counter from `tap-mcp-server/src/main.rs` — the `verify_agent_identity` tool's response sets `metrics: None` with an explicit `// TODO` marker | must (documents current state) |
 | FR-6 | WHEN any `RUST_LOG` directive enables `debug` or `trace` for `rmcp` targets THE SYSTEM SHALL still drop their events and spans below `info`, so that tool arguments (card, bank account and wallet data) never reach the logs | must |
-| FR-7 | WHEN a span of a tool function, the request executor or a `tap-mcp-server` tool handler records a consumer id THE SYSTEM SHALL record it redacted ([[018-security-hardening]] FR-7); request paths are recorded without query or fragment ([[016-transport-layer]] FR-14) | must |
+| FR-7 | WHEN a span of a tool function, the request executor or a `tap-mcp-server` tool handler records a consumer id THE SYSTEM SHALL record it redacted ([[018-security-hardening]] FR-7); request paths are recorded without query or fragment ([[016-transport-layer]] FR-14); merchant and base URLs are recorded through `log_url` ([[018-security-hardening]] FR-12); client values are recorded as string fields, so formatters escape them | must |
 
 ## 4. Non-Functional Requirements
 
@@ -97,7 +97,7 @@ the actual request path.
 
 ## 7. Open Questions
 
-Open gaps tracked as issues: spans record other client strings unvalidated (#402).
+Open gaps tracked as issues: consumer id redaction can leave most of an invalid value unmasked in spans (#408).
 
 - `[NEEDS CLARIFICATION: is Prometheus metrics integration still planned (the documentation no longer claims a metrics endpoint, #238), and if so, is a pull-based scrape endpoint or push-based exporter the intended design? This determines whether main.rs needs a second listener alongside the MCP stdio transport.]`
 - `[NEEDS CLARIFICATION: should this module move into the tap-mcp-bridge library (so any binary embedding the bridge gets the same health/metrics shape), or does it stay tap-mcp-server-specific by design?]`

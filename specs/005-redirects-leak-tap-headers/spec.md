@@ -1,6 +1,6 @@
 # Spec 005 — HTTP redirects leak signed TAP headers and ACRO body to redirect target
 
-**Status**: Draft
+**Status**: Resolved (#145 + #147). The Problem Statement describes the code before the fix
 **Priority**: P1 (Bug — security exposure: signed credentials + PII forwarded to non-merchant hosts)
 **Type**: Bug fix (HTTP client configuration)
 **Owner**: TBD

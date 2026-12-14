@@ -32,7 +32,7 @@ The server supports two log formats:
 Human-readable output for local development and debugging:
 
 ```text
-2025-01-18T10:15:30.123Z  INFO tap_mcp_server: Starting TAP-MCP Server log_format=Pretty version="0.1.0"
+2025-01-18T10:15:30.123Z  INFO tap_mcp_server: Starting TAP-MCP Server log_format=Pretty version="0.4.0"
 2025-01-18T10:15:30.145Z  INFO tap_mcp_server: Configuration loaded successfully
 2025-01-18T10:15:30.156Z  INFO tap_mcp_server: TAP signer created successfully
 ```
@@ -49,7 +49,7 @@ Machine-parsable JSON for log aggregation and analysis:
   "fields": {
     "message": "Starting TAP-MCP Server",
     "log_format": "Json",
-    "version": "0.1.0"
+    "version": "0.4.0"
   },
   "span": {
     "name": "main"
@@ -124,7 +124,7 @@ The server exposes a `verify_agent_identity` MCP tool that serves as a health ch
 ```json
 {
   "status": "healthy",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "agent_id": "agent-123",
   "uptime_secs": 3600,
   "checks": [
@@ -160,7 +160,7 @@ Each health check returns one of:
 
 ### Available Checks
 
-1. **signing_key**: Verifies the signing key (Ed25519 or RSA) is loaded and accessible
+1. **signing_key**: Verifies the signing key (Ed25519 or RSA) is loaded and accessible. With an RSA key, the message reads `RSA-PSS signing key loaded successfully`
 2. **jwks_generation**: Verifies JWKS generation works correctly
 
 ## Request Correlation
@@ -271,7 +271,7 @@ JSON logs are designed for ingestion into log aggregation systems:
   "consumer_id": "****-123",
   "interaction_type": "checkout",
   "service": "tap-mcp-server",
-  "version": "0.1.0"
+  "version": "0.4.0"
 }
 ```
 
@@ -352,10 +352,8 @@ tap-mcp-server
 ```bash
 # Verify JSON format
 export LOG_FORMAT=json
-tap-mcp-server 2>&1 | jq .
-
-# Check for stderr output mixed with logs
-tap-mcp-server 2>/dev/null | jq .
+# Logs go to standard error; standard output carries MCP messages
+tap-mcp-server 2>&1 >/dev/null | jq .
 ```
 
 #### 3. Health Check Failing
@@ -388,7 +386,7 @@ export RUST_LOG=tap_mcp_server=debug,tap_mcp_bridge=debug
 
 # Verify instrumentation is enabled (JSON logs show spans)
 export LOG_FORMAT=json
-tap-mcp-server 2>&1 | jq '.span'
+tap-mcp-server 2>&1 >/dev/null | jq '.span'
 ```
 
 ### Debug Logging
@@ -435,7 +433,7 @@ Planned observability improvements:
 1. **Metrics Export**: Native Prometheus/OpenTelemetry metrics
 2. **Distributed Tracing**: OpenTelemetry trace propagation
 3. **Request ID Injection**: Custom request ID headers
-4. **Audit Logging**: Security-focused audit trail
+4. **Audit Logging**: Audit events emitted by the server (the library has `security::audit` helpers, which nothing calls yet)
 5. **Performance Profiling**: CPU/memory profiling endpoints
 
 ## Resources

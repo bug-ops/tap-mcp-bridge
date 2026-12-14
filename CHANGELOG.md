@@ -7,142 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Breaking
 
-- `Address` deserializes from a JSON object only, in tool arguments and merchant responses (#410)
-- `PlanId` and `SubscriptionId` reject ids outside the allowlist on deserialization, including merchant responses (#410)
-- Cart, product, variant, order and item id parameters are validated types, plan ids are validated by every tool, and endpoint resolver signatures take them (#406)
-- Merchant `api_prefix`, endpoints, field mappings and pagination, ignored before, now change the requests; `merchant_url` must not repeat the prefix (#406)
-- `EndpointResolver` requires `catalog_endpoint`, and `EndpointConfig` has a new `catalog` field (#406)
-- Endpoint resolvers return paths with `api_prefix`, and `ConfigurableEndpointResolver::new` takes `&MerchantConfig` (#406)
-- Subscription tools require `SubscriptionMerchantApi`; subscription response field tables map merchant names to standard names (#406)
-- `RequestTransformer`, `ResponseTransformer`, `Operation`, `ProductQueryParams`, `PlanQueryParams` and `BridgeError::TransformationError` are removed (#406)
-- Merchant configurations with invalid `api_prefix`, endpoint templates or field mappings are rejected (#406)
-- `UsageSummary` and `ProrationPreview` hold one `currency` and `Decimal` amounts (#406)
-- A write answered with 3xx returns `BridgeError::OutcomeUnknown` (#406)
-- `HttpTransport` path errors are `InvalidInput`, query values may contain `..` and `//`, and `HttpError` no longer carries the URL (#406)
+- Minimum supported Rust version is 1.96, up from 1.94 (#370)
+- MCP tool functions take `merchant: &impl MerchantApi`; `get_products_with` and `get_product_with` are removed (#391)
+- Consumer context is removed from 12 `*Params` types and four MCP tool schemas; the others take `context: ConsumerContext` (#370)
+- Cart, product, variant, order and item ids are validated types; plan and subscription ids outside the allowlist are rejected, also in merchant responses (#406, #410)
+- Payment secrets are `SecretString`, amounts are `Money` or `Decimal`, currency and card fields are typed, and `minimum_price` returns `Result` (#370, #394, #406)
+- `Address` deserializes from a JSON object only (#410)
+- `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget`; signatures cover `@query` and a non-default port (#383)
+- `Acro`, `Apc` and `IdToken` take `&AgentSigningKey` with `SignatureAlgorithm`; `Jwk` holds `key: JwkKey` and an optional `alg` (#388)
+- `AuthConfig::OAuth2`, which was never applied, is replaced by `OAuth2ClientCredentials`; `[auth]` requires `base_url`, and `MerchantApi::auth_config` returns `MerchantAuth` (#370, #394)
+- Merchant `api_prefix`, endpoints, field mappings and pagination, ignored before, now change requests; `merchant_url` must not repeat the prefix or carry a query or fragment (#383, #406)
+- `DefaultMerchant::with_config` returns `Result`; invalid configurations and `TAP_` credential variable names are rejected (#391, #406)
+- `EndpointResolver` requires `catalog_endpoint`, returns paths with `api_prefix`, `products_endpoint` and `plans_endpoint` take no argument, and `ConfigurableEndpointResolver::new` takes `&MerchantConfig` (#406)
+- Subscription tools require `SubscriptionMerchantApi` (#406)
+- `get_products` reads `per_page` instead of `perPage` from merchant responses (#391)
+- `BridgeError` has new variants (among them `MerchantStatus`, `ResponseTooLarge`, `OutcomeUnknown`, `AcceptedResponseUnreadable`) and loses `TransformationError`; `HttpError` no longer carries the URL (#370, #383, #394, #406)
+- `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#370)
+- `RequestTransformer`, `ResponseTransformer`, `Operation`, `ProductQueryParams`, `PlanQueryParams`, `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#370, #406)
 - `tap-mcp-server` rejects unknown command line arguments (#406)
-- `PricingModel::minimum_price` returns `Result<Decimal>` (#394)
-- `calculate_credit` and `calculate_charge` take and return `Money` (#394)
-- `AuthConfig::OAuth2ClientCredentials` and new `BridgeError` variants break exhaustive matches (#394)
-- Card number, CVV, account number, routing number and wallet token in `PaymentMethodParams` are `secrecy::SecretString` (#394)
-- Payment, proration and usage amounts use `Money` instead of separate `currency` fields; `MetricUsage` and `ProrationLineItem` no longer implement serde traits; the JSON is unchanged (#394)
-- All MCP tool functions take a `merchant: &impl MerchantApi` argument; `get_products_with` and `get_product_with` are removed (#391)
-- `DefaultMerchant::with_config` returns `Result` and validates the configuration (#391)
-- `get_products` reads `per_page` instead of `perPage` from the merchant response (#391)
-- Merchant credential `env_var` names starting with `TAP_` are rejected (#391)
-- `Acro::create`, `Apc::create` and `IdToken::create` take `&AgentSigningKey`; `Acro::alg` and `Apc::alg` are `SignatureAlgorithm` (#388)
-- `Jwk` has `key: JwkKey` in place of `kty`/`crv`/`x`, and `alg` is optional; a JWKS with other key types or algorithms no longer deserializes (#388)
-- Requests dropped before a response are retried and count against the circuit breaker; an open circuit keeps the last error (#383)
-- Signatures cover `@query` and a non-default port in `@authority` (#383)
-- `sign_request`, `verify_request` and `RateLimitedSigner::sign_request*` take `&RequestTarget` (#383)
-- Writes with an unknown effect return `BridgeError::OutcomeUnknown` with a `transport::WriteMethod`; the error handling example covers it (#383)
-- A `merchant_url` with a query or fragment is rejected (#383)
-- Minimum supported Rust version is 1.96 (#247) (#370)
-- Consumer context fields are removed from 12 body-bearing `*Params` and four MCP tool schemas; the rest take them as `context: ConsumerContext` (#239, #242, #229, #256) (#370)
-- `execute_tap_request_with_acro` and `execute_tap_request_with_custom_nonce` are removed (#240) (#370)
-- Non-2xx responses return `BridgeError::MerchantStatus` with a redacted excerpt; bodies over 4 MiB return `ResponseTooLarge` (#240, #245) (#370)
-- Card expiry, account type and `currency` fields are typed; malformed values are rejected (#255, #244) (#370)
-- OAuth2 is removed from `AuthConfig`, and reserved API key header names are rejected (#232) (#370)
-- `retry_with_backoff` works on `BridgeError` only and retries only retryable errors (#251) (#370)
-- `MerchantApi::auth_config` returns `MerchantAuth`; `[auth]` requires `base_url`, credentials go only to its origin, and errors of authenticated requests carry no merchant excerpt (#232) (#370)
-- State-changing requests answered 2xx with an unreadable response return the new non-retryable `BridgeError::AcceptedResponseUnreadable` (#244) (#370)
 
 ### Added
 
-- `security::log_url` for logging URLs without userinfo and query (#410)
-- `tap-mcp-server --print-jwks` prints the public JWKS of the signing key (#406)
-- `catalog` merchant endpoint and `MerchantApi::pagination` (#406)
-- `SubscriptionMerchantApi` can be implemented outside the crate (#406)
-- `oauth2_client_credentials` merchant authentication with token caching (#394)
-- `Money`, `SubscriptionPlan::minimum_price`, `BridgeError::TokenEndpoint` with `TokenFailure` and `NonSuccessStatus`, and `BridgeError::CurrencyMismatch` (#394)
-- `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS` and rate limits merchant tools (#391)
-- `SignatureAlgorithm` implements `FromStr` (#388)
-- RSA-PSS-SHA256 signing (`AgentSigningKey`, `TapSigner::from_key`), selected in the server with `TAP_SIGNING_ALGORITHM` (#236) (#388)
-- Critical path benchmarks and `cargo make mutants` (#246, #249) (#370)
-
-### Fixed
-
-- Log spans escape client values and omit URL userinfo and query (#410)
-- Dependabot auto-merge applies only to Dependabot commits on branches of this repository (#410)
-- Tools apply merchant endpoint overrides, `api_prefix`, field mappings, pagination and subscription settings (#406)
-- OAuth2 token responses and `payment_method` given as JSON arrays are rejected (#406)
-- Reads with a truncated body are retried and count against the circuit breaker (#406)
-- Error excerpts mask echoed request body values, and spans and retry warnings omit the query and redact the consumer id (#406)
-- The rate limiter no longer drops fractions of a refill, and a zero rate no longer panics `acquire_blocking` (#406)
-- An RSA signing key with bytes outside its PKCS#8 structure is rejected (#406)
-- CI checks MSRV and publishes with the requested toolchain, checkouts keep no token, and the root Docker image is patched and scanned (#406)
-- `tools/call` with null `arguments`, `inputResponses` or `requestState` is accepted (#396)
-- Ctrl+C ends `tap-mcp-server` while stdin is open (#396)
-- Payment argument errors and `DigitalWalletData` debug output no longer show payment values (#394)
-- Concurrent calls are no longer rate limited while tokens remain (#391)
-- Merchant configuration errors no longer echo a malformed `env_var` value (#391)
-- `pagination` in the example merchant TOML files was parsed as a response field mapping (#391)
-- A non-UTF-8 `TAP_SIGNING_KEY` is no longer echoed in the startup error (#388)
-- Signatures and requests include the merchant base path (#383)
-- `TapVerifier` records a nonce only after the signature is verified, and no longer panics on a huge `expires` (#231) (#370)
-- `TapVerifier` rejects signatures created in the future beyond clock skew, or expiring before creation (#231) (#370)
-- ACRO, ID token and APC nonces now equal the signature nonce, as TAP requires (#370)
-- Merchant API key and Bearer auth are sent with product requests (#232) (#370)
-- The `process_payment` MCP tool is rate limited (#250) (#370)
-- Audit log redaction no longer panics, and `redact_consumer_id` masks short identifiers (#241) (#370)
-- The circuit breaker opens only on consecutive failures; GETs without a JSON payload are retried behind it, up to about 90 s against a hanging merchant (#251) (#370)
-- Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#240) (#370)
-- Documentation no longer claims a Prometheus metrics endpoint (#238) (#370)
-- `checkout_with_tap` and `browse_merchant` no longer fail on a 2xx with a truncated or oversized body (#245) (#370)
-- Merchant error excerpts mask JWTs and the sent consumer context and are labelled as untrusted (#240) (#370)
-- `tap-mcp-server` no longer logs tool arguments (card, bank and wallet data) at any `RUST_LOG` level; `rmcp` logs are capped at `warn` (#370)
-- Parse errors for successful merchant responses no longer quote response values (#370)
-- Bump `curve25519-dalek` to 5.1.0 and `serde_json` to 1.0.157 to clear RUSTSEC-2026-0620/0649/0650 failing the Security Audit job (#345)
-- Bump `rustls` to 0.23.46, `rustls-webpki` to 0.103.16, `webpki-root-certs` to 1.0.10 to clear RUSTSEC-2026-0382/0383 and the rustls resumption advisory failing the Security Audit job (#309)
-- Pin `rust-toolchain.toml` to `nightly-2026-08-14` instead of the floating `nightly` channel — a later nightly (rustc 1.100.0-nightly, 2026-08-21) hit an internal compiler error (`unexpected rigid alias in layout_of after normalization`) in clippy's `large_futures` pass on this codebase's async fns with opaque return types, failing `cargo clippy --all-targets --all-features -- -D warnings` workspace-wide
+- RSA-PSS-SHA256 signing, selected in the server with `TAP_SIGNING_ALGORITHM` (#388)
+- OAuth2 client credentials merchant authentication with token caching (#394)
+- `tap-mcp-server` loads merchant configurations from `TAP_MERCHANT_CONFIGS`, rate limits merchant tools and prints its JWKS with `--print-jwks` (#391, #406)
+- `catalog` merchant endpoint, `MerchantApi::pagination` and an unsealed `SubscriptionMerchantApi` (#406)
+- `Money`, `SubscriptionPlan::minimum_price` and `security::log_url` (#394, #410)
+- Critical path benchmarks and `cargo make mutants` (#370)
 
 ### Changed
 
-- `HttpTransport` error excerpts mask echoed request body values, or are withheld for a non-JSON body (#410)
-- A fixable CRITICAL or HIGH container scan finding fails CI (#410)
-- Release jobs build without a cache and publish the release with `gh` (#410)
-- The root Docker image builds with `--locked` (#410)
-- `rmcp` upgraded to 3.13 (#396)
-- Lint suppressions use `#[expect]`; `allow_attributes` is linted (#396)
-- `docs/MCP_INTEGRATION.md` rewritten from the server tool surface (#396)
-- Merchant credentials are attached to every tool request, only to the configured origin; `TAP_ALLOW_LOOPBACK=1` also applies to merchant config validation (#391)
-- The minimum `aws-lc-rs` version is 1.19 (#388)
-- The replay cache sweep visits only expired nonces (#383)
-- All GitHub Actions are pinned to full commit SHAs (#375)
-- Refreshed `Cargo.lock` and set the `ed25519-dalek` requirement to 3.0.0 (#233, #234, #235) (#370)
-- Local builds deny warnings on Cargo 1.97 or newer; override with `CARGO_BUILD_WARNINGS=warn` (#331) (#370)
-- Internal refactoring: shared signing, thumbprint and method types, paused-clock tests, `assert_matches!` (#230, #247, #252, #253, #254, #257) (#370)
-- Moved the SDD spec archive from the untracked `.local/specs/` working folder to a
-  git-tracked top-level `specs/` directory, mirroring the convention used by sibling
-  projects (zeph, exarch, mcp-execution). All 11 existing specs (`001`–`011`) and
-  `MOC-specs.md` moved as-is, with internal `.local/specs/` path references updated to
-  `specs/`. `.local/specs/` remains reserved for scratch/working documents per this
-  project's convention; durable specs now live in `specs/` and are part of the repo history
-- Added 9 subsystem specs (`012`–`020`) documenting the current, as-built behavior of
-  every logical subsystem tracked in `.claude/rules/continuous-improvement.md` §
-  Project Subsystems (`tap`, `jwe`, `mcp`, `merchant`, `transport`, `reliability`,
-  `security`, `observability`, `tap-mcp-server`), none of which previously had
-  dedicated spec coverage — the existing 11 specs are individual bug-fix/finding
-  specs, not subsystem-level documentation. These specs describe existing, tested
-  code; they do not propose new functionality
+- Dependencies refreshed, including `rmcp` 2.2 to 3.13, `aws-lc-rs` 1.20, `rustls` 0.23.49, `tokio` 1.54 and `lru` 0.19 (#226, #370, #396)
+- Requests dropped before a response are retried and count against the circuit breaker (#383)
+- `TAP_ALLOW_LOOPBACK=1` also applies to merchant configuration validation (#391)
+- `unsafe_code` is denied and lint suppressions use `#[expect]` (#243, #396)
+- Release jobs build without a cache, a fixable HIGH or CRITICAL image finding fails CI, and all actions are pinned by SHA (#375, #406, #410)
+- `rust-toolchain.toml` pins `nightly-2026-08-14` to avoid a clippy crash (#273)
+- Specifications are tracked in `specs/`, with a spec for every subsystem (#248)
+- MCP integration guide rewritten from the server tool surface (#396)
 
-#### Lints
+### Fixed
 
-- `unsafe_code` is `deny` at the workspace level; no `unsafe` block remains in either crate (#396)
-
-#### Dependencies
-
-- `rmcp` 2.2.0 → 3.1.0 (#226). MCP 2026-07-28 / SEP-2322 (Multi Round-Trip Requests) changed `ServerHandler::call_tool` to return `CallToolResponse` instead of `CallToolResult`; `TapMcpServer::call_tool` now returns `CallToolResponse` (the tool router's result converts via `From<CallToolResult>`, so individual tool handlers are unaffected). SEP-2549 (list-result caching) added `ttl_ms` and `cache_scope` fields to `ListToolsResult`; `list_tools` now builds it via `ListToolsResult::with_all_items` instead of a manual struct literal
-- Removed the `cargo-deny` advisory ignore for RUSTSEC-2024-0436 (unmaintained `paste` crate) — the crate has left the dependency tree entirely since `rmcp` 3.x switched to `pastey`
+- `TapVerifier` checks the signature before recording the nonce, rejects future or inverted timestamps and no longer panics on a huge `expires` (#370)
+- Signatures and requests include the merchant base path (#383)
+- ACRO, ID token and APC nonces equal the signature nonce (#370)
+- Merchant API key and Bearer credentials are sent with every tool request, only to the configured origin (#370, #391)
+- Checkout, browse and subscription calls no longer force HTTP/2 prior knowledge (#370)
+- A 2xx answer with a truncated or oversized body no longer fails `checkout_with_tap` and `browse_merchant` (#370)
+- Reads with a truncated body are retried (#406)
+- The circuit breaker opens only on consecutive failures (#370)
+- The rate limiter keeps refill fractions, no longer rejects calls while tokens remain, and covers `process_payment` (#370, #391, #406)
+- Audit log redaction no longer panics and masks short consumer ids (#370)
+- `tools/call` with null members is accepted, and Ctrl+C ends the server while stdin is open (#396)
+- Dependabot auto-merge applies only to Dependabot commits on branches of this repository (#410)
+- Documentation no longer claims a Prometheus metrics endpoint (#370)
 
 ### Security
 
-- A failed MCP initialization no longer prints the client message (#396)
-- MCP invalid-params errors no longer carry `data`, which quoted client values (#396)
+- Logs, spans, errors and debug output no longer expose tool arguments, payment data, credentials in URLs or client values (#370, #394, #396, #406, #410)
+- Merchant error excerpts mask JWTs, consumer context and echoed request values, and are withheld for authenticated or non-JSON requests (#370, #406, #410)
 - Request paths with encoded dot segments or backslashes are rejected (#383)
+- Cleared RustSec advisories in `rustls`, `rustls-webpki`, `curve25519-dalek` and `serde_json` (#309, #345)
 - `cargo deny` bans `ring`, which has no post-quantum support (#375)
-- The container image applies Ubuntu package updates at build time, fixing CVE-2026-136270 in glibc (#375)
+- The container image applies Ubuntu updates at build time, fixing CVE-2026-136270 (#375)
 
 ## [0.3.3] - 2026-07-29
 
@@ -208,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `TAP_ALLOW_LOOPBACK=1` developer escape hatch in `parse_merchant_url`: when set, the function accepts `http://localhost`, `http://127.0.0.1`, and their `https` counterparts so wiremock-style harnesses can drive the full request-response loop end to end. The override is scoped to loopback hosts — non-loopback `http://` URLs are still rejected — and is documented as dev-only; it must never be set in production (#126)
 - `tap::jwe` module — JWE compact serialization (RFC 7516) implemented directly on top of `aws-lc-rs`: `RSA-OAEP-256` key wrap from `aws_lc_rs::rsa::OaepPublicEncryptingKey` and `A256GCM` content encryption from `aws_lc_rs::aead`. `RsaPublicKey` lives in this module and continues to be re-exported from `tap::apc` for source-compatible callers (#129)
+- `tap-mcp-server` now exposes the full e-commerce flow as MCP tools, mirroring the library's public functions: `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`. Together with the existing `checkout_with_tap`, `browse_merchant`, `verify_agent_identity` the server now lists 12 tools (#121)
 
 ### Changed
 
@@ -236,10 +168,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Merchant request URLs no longer contain a duplicated separator (`https://host//checkout`) when the configured `merchant_url` has no trailing slash. `Url::Display` always emits a trailing `/` for an origin with an empty path, and the previous `format!("{url}{path}")` concatenation produced the wrong wire path on every checkout/browse call. The wire path now matches the `@path` value used to build the RFC 9421 signature base, fixing verification against strict merchants. Introduces `compose_request_url` which preserves the base URL's path prefix and ensures exactly one slash between segments (#116)
 - `tap-mcp-server` advertised itself as `rmcp/1.5.0` in the `initialize` response because rmcp's default `Implementation::from_build_env` captures `env!("CARGO_*")` inside the rmcp crate. `ServerHandler::get_info` is now overridden on `TapMcpServer` to return `tap-mcp-server` and the workspace version, giving MCP clients the correct identity (#117)
 - `verify_agent_identity` was uncallable from any MCP client. `Parameters<()>` made rmcp publish the input schema as `{"type":"null"}`, but rmcp 1.5's dispatcher feeds `{}` to the deserializer regardless of the client-sent argument shape, so `{}`, `null`, and omitted-arguments all failed with `-32602 invalid type: map, expected unit`. The tool now uses an empty `EmptyRequest` struct, producing `{"type":"object","properties":{}}` which deserializes happily from `{}` (#120)
-
-### Added
-
-- `tap-mcp-server` now exposes the full e-commerce flow as MCP tools, mirroring the library's public functions: `get_products`, `get_product`, `add_to_cart`, `get_cart`, `update_cart_item`, `remove_from_cart`, `create_order`, `get_order`, `process_payment`. Together with the existing `checkout_with_tap`, `browse_merchant`, `verify_agent_identity` the server now lists 12 tools (#121)
 
 ## [0.3.0] - 2026-05-01
 
@@ -515,7 +443,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-[Unreleased]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/bug-ops/tap-mcp-bridge/compare/v0.3.0...v0.3.1

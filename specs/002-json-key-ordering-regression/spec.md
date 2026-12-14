@@ -1,6 +1,6 @@
 # Spec 002 — JSON object key ordering changed silently after #130
 
-**Status**: Draft
+**Status**: Resolved (#139). The Problem Statement describes the code before the fix
 **Priority**: P2 (Bug — suboptimal/minor inconsistency / Enhancement — make the contract explicit)
 **Type**: Bug fix or design clarification (depends on chosen direction)
 **Owner**: TBD
