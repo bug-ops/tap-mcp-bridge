@@ -14,7 +14,8 @@ use common::{Action, Merchant, in_child, params, signer};
 use serde_json::json;
 use tap_mcp_bridge::{
     DefaultMerchant,
-    mcp::cart,
+    mcp::{cart, subscriptions},
+    merchant::DefaultSubscriptionMerchant,
     tap::InteractionType,
     transport::{HttpTransport, RequestContext, Transport},
 };
@@ -96,4 +97,53 @@ fn test_transport_span_records_the_method_and_no_query() {
         .expect("transport span");
     assert!(span.contains("GET"), "{span}");
     assert!(!output.contains("s3cr3t"), "{output}");
+}
+
+#[test]
+fn test_spans_escape_client_values_and_drop_userinfo_and_query() {
+    let output = captured(async {
+        let mut usage: subscriptions::ReportUsageParams = params(
+            "http://user:example-password@merchant.invalid/shop?key=example-query",
+            &json!({"subscription_id": "s\nFORGED-LINE", "metric_id": "m\nFORGED-LINE",
+                    "quantity": 1}),
+        );
+        usage.consumer_id = CONSUMER.to_owned();
+        drop(
+            subscriptions::report_usage(
+                &signer(),
+                &DefaultSubscriptionMerchant::new(DefaultMerchant::new()),
+                usage,
+            )
+            .await,
+        );
+        let plan: subscriptions::GetPlanParams =
+            params("user:example-password@x\nFORGED-LINE", &json!({"plan_id": "p\nFORGED-LINE"}));
+        drop(
+            subscriptions::get_subscription_plan(
+                &signer(),
+                &DefaultSubscriptionMerchant::new(DefaultMerchant::new()),
+                plan,
+            )
+            .await,
+        );
+        let context = RequestContext {
+            base_url: "https://user:example-password@merchant.invalid/api?key=example-query",
+            path: "/cart",
+            headers: Vec::new(),
+            content_type: None,
+            interaction_type: InteractionType::Browse,
+        };
+        let transport = HttpTransport::new().expect("transport");
+        drop(transport.get(&signer(), context).await);
+    });
+    for span in ["report_usage{", "get_subscription_plan{", "execute_request{"] {
+        assert!(output.contains(span), "{span} is missing: {output}");
+    }
+    assert!(output.contains("http://merchant.invalid/shop"), "{output}");
+    assert!(!output.contains("example-password"), "{output}");
+    assert!(!output.contains("example-query"), "{output}");
+    assert!(
+        !output.lines().any(|line| line.trim_start().starts_with("FORGED-LINE")),
+        "{output}"
+    );
 }

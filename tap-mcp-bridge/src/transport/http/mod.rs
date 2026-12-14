@@ -11,10 +11,12 @@ use reqwest::Client;
 use tracing::instrument;
 use url::Url;
 
-use self::body::ExcerptPolicy;
+use self::body::{ExcerptPolicy, collect_maskable_strings};
 use super::config::{HttpConfig, HttpVersion};
 use crate::{
     error::{BridgeError, Result},
+    security::log_url,
+    serde_object::UniqueKeys,
     tap::{RequestTarget, TapSigner},
     transport::{HttpMethod, RequestContext, Transport, TransportResponse, sealed},
 };
@@ -263,7 +265,7 @@ impl HttpTransport {
         skip(self, signer, ctx, body),
         fields(
             method = method.as_str(),
-            base_url = ctx.base_url,
+            base_url = log_url(ctx.base_url).as_str(),
             path = path_only(ctx.path),
             interaction_type = ?ctx.interaction_type
         )
@@ -275,8 +277,9 @@ impl HttpTransport {
         method: HttpMethod,
         body: Option<&[u8]>,
     ) -> Result<TransportResponse> {
-        let request = self.build_request(signer, &ctx, method, body.unwrap_or_default())?;
-        self.send(request, method).await
+        let body = body.unwrap_or_default();
+        let request = self.build_request(signer, &ctx, method, body)?;
+        self.send(request, method, body).await
     }
 
     /// Validates `ctx` and builds the signed request, without sending it.
@@ -326,11 +329,13 @@ impl HttpTransport {
         Ok(request.build()?)
     }
 
-    /// Sends `request` and reads the response, classifying a failed write.
+    /// Sends `request`, which carries `sent_body`, and reads the response, classifying a failed
+    /// write.
     async fn send(
         &self,
         request: reqwest::Request,
         method: HttpMethod,
+        sent_body: &[u8],
     ) -> Result<TransportResponse> {
         let exchange = async {
             let response = self.client.execute(request).await?;
@@ -343,7 +348,21 @@ impl HttpTransport {
                 .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
                 .collect();
 
-            let body = body::read_response(response, ExcerptPolicy::Include(&[]), method).await?;
+            // Parsed only for a refusal. `None` within: a body whose values cannot all be
+            // collected, so it is not to be echoed.
+            let echoable = (!response.status().is_success() && !sent_body.is_empty())
+                .then(|| serde_json::from_slice::<UniqueKeys>(sent_body).ok());
+            let mut values = Vec::new();
+            if let Some(Some(UniqueKeys(value))) = &echoable {
+                collect_maskable_strings(value, &mut values);
+            }
+            let sent: Vec<&str> = values.iter().map(AsRef::as_ref).collect();
+            let excerpt = match echoable {
+                Some(None) => ExcerptPolicy::Withhold,
+                _ => ExcerptPolicy::Include(&sent),
+            };
+
+            let body = body::read_response(response, excerpt, method).await?;
 
             Ok(TransportResponse { status, body, headers })
         };
@@ -1037,11 +1056,67 @@ mod tests {
         let transport = HttpTransport::new().unwrap();
         let request = transport.client.post(url).build().unwrap();
 
-        let error = transport.send(request, HttpMethod::Post).await.unwrap_err();
+        let error = transport.send(request, HttpMethod::Post, b"").await.unwrap_err();
 
         assert_matches!(error, BridgeError::OutcomeUnknown {
             method: crate::transport::WriteMethod::Post,
             ..
         });
+    }
+
+    /// What `send` reports when a merchant refuses `body` and echoes it.
+    async fn refused_echo(body: &'static str) -> String {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.ends_with(body.as_bytes()) {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0, "request ended early");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\nrefused: {body}",
+                body.len() + "refused: ".len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let transport = HttpTransport::new().unwrap();
+        let request = transport.client.post(url).body(body).build().unwrap();
+        let error = transport.send(request, HttpMethod::Post, body.as_bytes()).await.unwrap_err();
+        server.await.unwrap();
+        error.to_string()
+    }
+
+    #[tokio::test]
+    async fn test_send_masks_echoed_request_body_values() {
+        let error = refused_echo(r#"{"address":{"street":"1 Sentinel Road"}}"#).await;
+
+        assert!(error.contains("[masked]"), "{error}");
+        assert!(!error.contains("Sentinel"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_send_masks_echoed_request_body_numbers() {
+        let error = refused_echo(r#"{"phone":4155550123}"#).await;
+
+        assert!(error.contains("[masked]"), "{error}");
+        assert!(!error.contains("4155550123"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_send_withholds_the_excerpt_for_a_body_it_cannot_collect_values_from() {
+        for body in ["street=1 Sentinel Road", r#"{"a":"1 Sentinel Road","a":"b"}"#] {
+            let error = refused_echo(body).await;
+
+            assert!(!error.contains("Sentinel"), "{error}");
+        }
     }
 }

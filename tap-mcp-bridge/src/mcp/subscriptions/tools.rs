@@ -23,7 +23,7 @@ use crate::{
         models::{Address, CurrencyCode, Money},
     },
     merchant::{SubscriptionDocument, SubscriptionMerchantApi},
-    security::redact_consumer_id,
+    security::{log_url, redact_consumer_id},
     tap::{InteractionType, TapSigner},
 };
 
@@ -294,7 +294,7 @@ impl ProrationPreview {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str()))]
 pub async fn get_subscription_plans<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -344,7 +344,7 @@ pub async fn get_subscription_plans<M: SubscriptionMerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = %params.plan_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = params.plan_id.as_str()))]
 pub async fn get_subscription_plan<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -395,7 +395,7 @@ struct CreateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = %params.plan_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), plan_id = params.plan_id.as_str()))]
 pub async fn create_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -455,7 +455,7 @@ pub async fn create_subscription<M: SubscriptionMerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn get_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -501,7 +501,7 @@ struct UpdateSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn update_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -554,7 +554,7 @@ struct CancelSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn cancel_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -604,7 +604,7 @@ struct PauseSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn pause_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -650,7 +650,7 @@ struct ResumeSubscriptionRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn resume_subscription<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -698,7 +698,7 @@ struct ReportUsageRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id, metric_id = %params.metric_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str(), metric_id = params.metric_id.as_str()))]
 pub async fn report_usage<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -741,7 +741,7 @@ pub async fn report_usage<M: SubscriptionMerchantApi>(
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn get_usage<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -783,7 +783,7 @@ struct UpdatePaymentMethodRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn update_payment_method<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,
@@ -837,7 +837,7 @@ struct PreviewProrationRequest {
 /// # Errors
 ///
 /// Returns error if signature generation, HTTP request, or response parsing fails.
-#[instrument(skip(signer, merchant, params), fields(merchant_url = %params.merchant_url, consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = %params.subscription_id))]
+#[instrument(skip(signer, merchant, params), fields(merchant_url = log_url(&params.merchant_url).as_str(), consumer_id = redact_consumer_id(&params.consumer_id).as_str(), subscription_id = params.subscription_id.as_str()))]
 pub async fn preview_proration<M: SubscriptionMerchantApi>(
     signer: &TapSigner,
     merchant: &M,

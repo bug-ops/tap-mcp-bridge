@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::error::BridgeError;
+use crate::{error::BridgeError, serde_object::ObjectOnly};
 
 /// Product in a merchant catalog.
 ///
@@ -129,7 +129,11 @@ pub struct OrderLineItem {
 }
 
 /// Shipping or billing address.
+///
+/// Deserializes from an object only, so that a positional array cannot put values into the
+/// wrong fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ObjectOnly<AddressFields>")]
 pub struct Address {
     /// Recipient name.
     pub name: String,
@@ -145,6 +149,24 @@ pub struct Address {
     pub country: String,
     /// Phone number (optional).
     pub phone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AddressFields {
+    name: String,
+    street: String,
+    city: String,
+    state: String,
+    postal_code: String,
+    country: String,
+    phone: Option<String>,
+}
+
+impl From<ObjectOnly<AddressFields>> for Address {
+    fn from(ObjectOnly(fields): ObjectOnly<AddressFields>) -> Self {
+        let AddressFields { name, street, city, state, postal_code, country, phone } = fields;
+        Self { name, street, city, state, postal_code, country, phone }
+    }
 }
 
 /// Order details.
@@ -837,5 +859,12 @@ mod tests {
     fn test_currency_code_invalid_input_is_not_echoed() {
         let error = serde_json::from_str::<CurrencyCode>("\"zzyzx\"").unwrap_err();
         assert!(!error.to_string().contains("zzyzx"), "{error}");
+    }
+
+    #[test]
+    fn test_address_is_refused_as_a_positional_array() {
+        let fields = r#"["n","s","c","st","p","US",null]"#;
+
+        assert!(serde_json::from_str::<Address>(fields).is_err());
     }
 }

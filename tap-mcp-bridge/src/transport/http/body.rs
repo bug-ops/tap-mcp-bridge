@@ -1,6 +1,9 @@
 //! Bounded reading of merchant responses, which are untrusted input.
 
+use std::borrow::Cow;
+
 use reqwest::Response;
+use serde_json::Value;
 
 use crate::{
     error::{BridgeError, Result},
@@ -15,6 +18,8 @@ const EXCERPT_SOURCE_BYTES: usize = 1024;
 /// Longest excerpt carried by [`BridgeError::MerchantStatus`].
 const MAX_EXCERPT_BYTES: usize = 512;
 const MASK: &str = "[masked]";
+/// Shortest sent value that is masked in an error excerpt.
+const MIN_MASKED_CHARS: usize = 4;
 /// How many times JSON escapes are decoded, for a body echoed as a string inside another one. The
 /// bound keeps a crafted value from being decoded once per byte.
 const ESCAPE_DECODING_PASSES: usize = 4;
@@ -103,6 +108,31 @@ pub(crate) async fn read_bounded(mut response: Response) -> Result<Vec<u8>> {
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// Adds the string and number values of `body` that are long enough to identify someone. Shorter
+/// ones, such as country and currency codes, stay readable in the excerpt.
+pub(crate) fn collect_maskable_strings<'a>(body: &'a Value, strings: &mut Vec<Cow<'a, str>>) {
+    let text = match body {
+        Value::String(text) => Cow::Borrowed(text.as_str()),
+        Value::Number(number) => Cow::Owned(number.to_string()),
+        Value::Array(items) => {
+            for item in items {
+                collect_maskable_strings(item, strings);
+            }
+            return;
+        }
+        Value::Object(fields) => {
+            for field in fields.values() {
+                collect_maskable_strings(field, strings);
+            }
+            return;
+        }
+        Value::Null | Value::Bool(_) => return,
+    };
+    if text.chars().nth(MIN_MASKED_CHARS - 1).is_some() {
+        strings.push(text);
+    }
 }
 
 async fn read_excerpt(mut response: Response, sent: &[&str]) -> String {
@@ -500,5 +530,15 @@ mod tests {
         let text = read_excerpt(response, &[]).await;
 
         assert_eq!(text, MASK);
+    }
+
+    #[test]
+    fn test_collect_maskable_strings_starts_at_four_characters() {
+        let body = serde_json::json!({"a": ["abc", "abcd", "éàü", "éàüö", 123, 4_155_550_123_u64]});
+        let mut strings = Vec::new();
+
+        collect_maskable_strings(&body, &mut strings);
+
+        assert_eq!(strings, ["abcd", "éàüö", "4155550123"]);
     }
 }

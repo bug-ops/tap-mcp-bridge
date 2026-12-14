@@ -90,7 +90,7 @@ All log entries include contextual fields for better debugging:
 | `error` | Error message (if applicable) | `Signature generation failed` |
 | `nonce` | Request nonce | `550e8400-e29b-41d4-a716-446655440000` |
 
-Spans keep consumer identifiers redacted and leave out query strings. Network errors, including those in retry warnings, do not name the URL. When a merchant's error response echoes values of 4 or more characters from your request body, the error message masks them.
+Spans keep consumer identifiers redacted. URLs in spans omit userinfo and query, and a value that is not a URL with a host appears as `<unparsable URL>`. So does a URL with a literal `@` in its path, query or fragment, such as `https://shop.example/@handle`, because it can hold parts of a password. Network errors, including those in retry warnings, do not name the URL. When a merchant's error response echoes values of 4 or more characters from your request body, the error message masks them.
 
 ### Instrumentation
 
@@ -98,7 +98,7 @@ The codebase uses `#[instrument]` macros for automatic span tracking:
 
 ```rust
 #[instrument(skip(signer, merchant, params), fields(
-    merchant_url = %params.merchant_url,
+    merchant_url = security::log_url(&params.merchant_url).as_str(),
     consumer_id = redact_consumer_id(&params.consumer_id).as_str(),
     interaction_type = "checkout"
 ))]
@@ -112,6 +112,8 @@ pub async fn checkout_with_tap(
 ```
 
 This automatically creates spans with timing information and contextual fields.
+
+Record client values as `str` fields, as the example does with `.as_str()`, not with `%`. The exception is validated ID types such as `product_id` and `order_id`. The log formatter then escapes them in text output and stores them unquoted in JSON. Pass URLs through `security::log_url` first, which omits userinfo and query.
 
 ## Health Checks
 
